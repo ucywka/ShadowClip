@@ -1,0 +1,554 @@
+﻿using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Globalization;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Windows.Forms;
+
+namespace ShadowClip
+{
+    internal static class Theme
+    {
+        public static Color Bg = Color.FromArgb(17,19,25), Tile = Color.FromArgb(29,32,41),
+            Border = Color.FromArgb(51,55,67), Hover = Color.FromArgb(40,44,55),
+            White = Color.FromArgb(241,243,250), Gray = Color.FromArgb(172,179,199),
+            Violet = Color.FromArgb(177,159,255), Selected = Color.FromArgb(48,41,76),
+            Red = Color.FromArgb(255,109,119), Mint = Color.FromArgb(89,221,180);
+        public static Font Font(int px, bool strong)
+        {
+            return new Font(strong ? "Segoe UI Semibold" : "Segoe UI", px, FontStyle.Regular, GraphicsUnit.Pixel);
+        }
+        public static readonly Font Small=Font(13,false), Body=Font(14,false), Strong=Font(15,true),
+            Title=Font(17,true), Logo=Font(22,true), Time=new Font("Consolas",31,FontStyle.Bold,GraphicsUnit.Pixel);
+        public static void Text(Graphics g,string value,Font f,Color c,int x,int y,int w,int h, bool center=false)
+        {
+            TextRenderer.DrawText(g,value,f,new Rectangle(x,y,w,h),c,TextFormatFlags.NoPadding |
+                TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis |
+                TextFormatFlags.VerticalCenter | (center ? TextFormatFlags.HorizontalCenter : TextFormatFlags.Left));
+        }
+        public static void Round(Graphics g,Rectangle rect,int r,Color fill,Color edge)
+        {
+            int d=r*2, x=rect.X,y=rect.Y, u=rect.Right-1-d,v=rect.Bottom-1-d;
+            g.SmoothingMode=SmoothingMode.AntiAlias;
+            using(GraphicsPath path=new GraphicsPath())
+            {
+                path.AddArc(x,y,d,d,180,90); path.AddArc(u,y,d,d,270,90);
+                path.AddArc(u,v,d,d,0,90); path.AddArc(x,v,d,d,90,90); path.CloseFigure();
+                using(Brush b=new SolidBrush(fill))g.FillPath(b,path);
+                using(Pen p=new Pen(edge))g.DrawPath(p,path);
+            }
+        }
+        public static void DrawIcon(Graphics g,int id,int x,int y,Color color)
+        {
+            GraphicsState old=g.Save();
+            g.SmoothingMode=SmoothingMode.AntiAlias;g.TranslateTransform(x,y);
+            using(Pen p=new Pen(color,1.9f))
+            {
+                p.StartCap=LineCap.Round;p.EndCap=LineCap.Round;p.LineJoin=LineJoin.Round;
+                if(id==1 || id==5)
+                {
+                    g.DrawRectangle(p,1,3,24,16);
+                    g.DrawLine(p,13,19,13,23);g.DrawLine(p,8,23,18,23);
+                    if(id==1)using(Brush b=new SolidBrush(color))g.FillEllipse(b,10,8,6,6);
+                }
+                else if(id==2 || id==6)
+                {
+                    using(GraphicsPath path=new GraphicsPath())
+                    {
+                        path.AddBezier(1,18,2,7,5,4,9,6);path.AddLine(9,6,17,6);
+                        path.AddBezier(17,6,21,4,24,7,25,18);
+                        path.AddBezier(25,18,25,24,21,23,17,17);
+                        path.AddLine(17,17,9,17);path.AddBezier(9,17,5,23,1,24,1,18);g.DrawPath(p,path);
+                    }
+                    g.DrawLine(p,6,12,10,12); g.DrawLine(p,8,10,8,14);
+                    g.DrawEllipse(p,16,12,1,1);g.DrawEllipse(p,19,9,1,1);
+                }
+                else if(id==3)
+                {
+                    g.DrawRectangle(p,1,4,24,18);
+                    g.DrawLine(p,3,25,23,1);
+                }
+                else if(id==4)
+                {
+                    for(int i=0;i<5;i++){int a=new int[]{3,7,11,6,3}[i];g.DrawLine(p,3+i*5,13-a,3+i*5,13+a);}
+                }
+                else
+                {
+                    g.DrawEllipse(p,2,2,22,22);
+                    using(Brush b=new SolidBrush(color))g.FillEllipse(b,7,7,12,12);
+                }
+            }
+            g.Restore(old);
+        }
+        [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr hwnd,int attr,ref int value,int size);
+        [DllImport("user32.dll")] static extern bool DestroyIcon(IntPtr h);
+        public static void Dark(Form f)
+        {
+            f.BackColor=Bg;f.ForeColor=White;f.Font=Body;f.FormBorderStyle=FormBorderStyle.FixedSingle;
+            f.AutoScaleMode=AutoScaleMode.None;f.MaximizeBox=false;
+            f.HandleCreated+=delegate { int on=1;DwmSetWindowAttribute(f.Handle,20,ref on,4); };
+        }
+        public static Icon MakeIcon(Color c)
+        {
+            using(Bitmap b=new Bitmap(32,32))
+            {
+                using(Graphics g=Graphics.FromImage(b))
+                {
+                    Round(g,new Rectangle(0,0,32,32),8,Tile,Tile);DrawIcon(g,0,3,3,c);
+                }
+                IntPtr h=b.GetHicon();
+                try { using(Icon i=Icon.FromHandle(h))return (Icon)i.Clone(); }
+                finally{ DestroyIcon(h); }
+            }
+        }
+    }
+
+    // One keyboard-accessible native button per scene, with owner-drawn visuals.
+    internal class TileButton : Button
+    {
+        bool hover;
+        public int Scene;
+        public string Sub="", Key="";
+        public bool Active;
+        public TileButton(string title,int x,int y,int width,int h,Control owner)
+        {
+            SetStyle(ControlStyles.UserPaint|ControlStyles.OptimizedDoubleBuffer|ControlStyles.AllPaintingInWmPaint,true);
+            Text=title; AccessibleName=title;Bounds=new Rectangle(x,y,width,h);Cursor=Cursors.Hand;
+            FlatStyle=FlatStyle.Flat;FlatAppearance.BorderSize=0;Font=Theme.Strong;
+            owner.Controls.Add(this);
+        }
+        protected override void OnMouseEnter(EventArgs e){base.OnMouseEnter(e);hover=true;Invalidate();}
+        protected override void OnMouseLeave(EventArgs e){base.OnMouseLeave(e);hover=false;Invalidate();}
+        protected override void OnGotFocus(EventArgs e){base.OnGotFocus(e);Invalidate();}
+        protected override void OnLostFocus(EventArgs e){base.OnLostFocus(e);Invalidate();}
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g=e.Graphics;g.Clear(Theme.Bg);
+            Color bg=Active?Theme.Selected:hover?Theme.Hover:Theme.Tile;
+            Color edge=Active?Theme.Violet:hover?Theme.Gray:Theme.Border;
+            if(Scene==-2)bg=!Enabled?Theme.Border:hover?Color.FromArgb(200,190,255):Theme.Violet;
+            if(Scene==-1)
+            {
+                bg=!Enabled?Theme.Border:hover?Color.FromArgb(255,132,142):Theme.Red;
+                edge=bg;
+            }
+            Theme.Round(g,ClientRectangle,Scene>0?13:10,bg,Focused&&ShowFocusCues?Theme.White:edge);
+            if(Scene>0)
+            {
+                Color accent=Active?Theme.Violet:Theme.Gray;
+                Theme.DrawIcon(g,Scene,20,Height/2-13,accent);
+                Theme.Text(g,Text,Theme.Title,Theme.White,63,14,Width-168,25);
+                Theme.Text(g,Sub,Theme.Small,Active?Theme.White:Theme.Gray,63,41,Width-72,22);
+                if(Key.Length>0)
+                {
+                    int w=Math.Min(102,TextRenderer.MeasureText(Key,Theme.Small).Width+10);
+                    Theme.Round(g,new Rectangle(Width-w-13,14,w,24),6,Theme.Bg,Theme.Border);
+                    Theme.Text(g,Key,Theme.Small,accent,Width-w-13,14,w,24,true);
+                }
+            }
+            else if(Scene==-1)
+            {
+                Color fg=Enabled?Theme.Bg:Theme.Gray;
+                int left=(Width-TextRenderer.MeasureText(Text,Theme.Title).Width-20)/2;
+                using(Brush b=new SolidBrush(fg))
+                {
+                    if(Active)g.FillRectangle(b,left,Height/2-7,14,14);
+                    else g.FillEllipse(b,left,Height/2-7,14,14);
+                }
+                Theme.Text(g,Text,Theme.Title,fg,left+24,0,Width-left-24,Height);
+                Theme.Text(g,Key,Theme.Strong,fg,Width-138,0,130,Height,true);
+            }
+            else if(Scene==-2)Theme.Text(g,Text,Theme.Strong,Enabled?Theme.Bg:Theme.Gray,0,0,Width,Height,true);
+            else Theme.Text(g,Text,Theme.Body,!Enabled?Theme.Gray:Active?Theme.Violet:Theme.White,0,0,Width,Height,true);
+        }
+    }
+
+    internal sealed class MainWindow : Form
+    {
+        internal static readonly string[] Titles={"Запись и остановка","Основной экран","GMod","Чёрный экран","Только звук","Только экран","Только Garry’s Mod"};
+        static readonly string[] Descriptions={"","Системный звук и микрофон","Звук игры и микрофон по X","Без изображения и звука",
+            "Системный звук и микрофон","Без звука и микрофона","Без звука и микрофона"};
+        const int W=780,H=608;
+        readonly Recorder rec;
+        readonly TileButton[] buttons=new TileButton[7];
+        readonly bool[] bound=new bool[7];
+        readonly ToolStripMenuItem[] items=new ToolStripMenuItem[7];
+        readonly TileButton previewToggle,trim;
+        readonly TileButton resolution;
+        readonly ContextMenuStrip sizes=new ContextMenuStrip();
+        string SizeFile {get{return Path.Combine(Path.GetDirectoryName(file),"resolution.ini");}}
+        readonly Icon normal=Theme.MakeIcon(Theme.Violet),live=Theme.MakeIcon(Theme.Red);
+        readonly NotifyIcon tray=new NotifyIcon();
+        readonly Timer timer=new Timer();
+        readonly ToolTip hint=new ToolTip();
+        readonly string file=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"ShadowClip","keys.ini");
+        readonly Label notice=new Label();
+        readonly PictureBox picture=new PictureBox();
+        readonly ContextMenuStrip menu=new ContextMenuStrip();
+        Keys[] keys=DefaultKeys();
+        bool preview,exitPending,editing,wasRecording;
+        string warning="",saveError="";
+        int lastMode;
+        [DllImport("user32.dll")] static extern bool RegisterHotKey(IntPtr hwnd,int id,uint mod,uint key);
+        [DllImport("user32.dll")] static extern bool UnregisterHotKey(IntPtr hwnd,int id);
+
+        internal static Keys[] DefaultKeys()
+        {
+            Keys[] defaults=new Keys[7];defaults[0]=Keys.F6;
+            for(int i=1;i<7;i++)defaults[i]=Keys.Control|(Keys)((int)Keys.F1+i-1);
+            return defaults;
+        }
+        internal static string NameOf(Keys k)
+        {
+            if(k==Keys.None)return "";
+            Keys key=k&Keys.KeyCode;
+            string name=key>=Keys.D0&&key<=Keys.D9?((int)key-(int)Keys.D0).ToString():key.ToString();
+            return ((k&Keys.Control)!=0?"Ctrl+": "")+((k&Keys.Shift)!=0?"Shift+": "")+((k&Keys.Alt)!=0?"Alt+": "")+name;
+        }
+        public MainWindow(Recorder recorder)
+        {
+            rec=recorder;Theme.Dark(this);DoubleBuffered=true;StartPosition=FormStartPosition.CenterScreen;
+            Text="ShadowClip";Icon=normal;ClientSize=new Size(W,H);
+            LoadOptions();
+            int height;
+            try {if(File.Exists(SizeFile)&&int.TryParse(File.ReadAllText(SizeFile),out height))rec.OutputHeight=height;}
+            catch {saveError="Не удалось загрузить разрешение.";}
+            resolution=new TileButton("",201,20,91,36,this){Active=true};
+            sizes.ShowImageMargin=true;sizes.BackColor=Theme.Tile;sizes.ForeColor=Theme.White;
+            sizes.Font=Theme.Body;sizes.RenderMode=ToolStripRenderMode.System;
+            foreach(int h in new[]{720,900,1080}) {
+                var item=new ToolStripMenuItem((h*16/9)+" × "+h+"     "+h+"p"){Tag=h};
+                item.Click+=delegate {ChangeResolution((int)item.Tag,true);};
+                sizes.Items.Add(item);
+            }
+            ChangeResolution(rec.OutputHeight,false);
+            resolution.Click+=delegate {if(!rec.Recording)sizes.Show(resolution,new Point(0,resolution.Height+3));};
+            new TileButton("Открыть папку",446,20,136,36,this).Click+=delegate { OpenFolder(); };
+            new TileButton("Горячие клавиши",592,20,164,36,this).Click+=delegate { Configure(); };
+            trim=new TileButton("Обрезать клип",443,179,152,34,this){Active=true};
+            trim.Click+=delegate { OpenTrim(); };
+            previewToggle=new TileButton("Предпросмотр",605,179,151,34,this);
+            previewToggle.Click+=delegate { SetPreview(!preview);Save(); };
+            for(int i=1;i<=6;i++)
+            {
+                int n=i;
+                buttons[i]=new TileButton(Titles[i],24+((i-1)%2)*372,226+((i-1)/2)*87,360,77,this);
+                buttons[i].Scene=i;buttons[i].Sub=Descriptions[i];
+                buttons[i].Click+=delegate { SelectMode(n); };
+            }
+            notice.Bounds=new Rectangle(25,486,730,38);notice.TextAlign=ContentAlignment.MiddleLeft;
+            notice.ForeColor=Theme.Gray;notice.Font=Theme.Small;notice.AutoEllipsis=true;
+            Controls.Add(notice);
+            buttons[0]=new TileButton("Начать запись",24,531,732,53,this);buttons[0].Scene=-1;
+            buttons[0].Click+=delegate { Toggle(); };
+            picture.Bounds=new Rectangle(782,163,384,216);
+            picture.BackColor=Color.Black;picture.SizeMode=PictureBoxSizeMode.Zoom;Controls.Add(picture);
+            menu.Items.Add("Открыть ShadowClip",null,delegate { Restore(); });
+            menu.Items.Add(new ToolStripSeparator());
+            for(int i=0;i<=6;i++)
+            {
+                int n=i;items[i]=new ToolStripMenuItem(Titles[i]);
+                items[i].Click+=delegate { if(n==0)Toggle();else SelectMode(n); };
+                menu.Items.Add(items[i]);if(i==0)menu.Items.Add(new ToolStripSeparator());
+            }
+            menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add("Папка записей",null,delegate { OpenFolder(); });
+            menu.Items.Add("Выход",null,delegate { Close(); });
+            tray.Icon=normal;tray.Text="ShadowClip";tray.ContextMenuStrip=menu;
+            tray.MouseClick+=delegate(object sender,MouseEventArgs e){if(e.Button==MouseButtons.Left)Restore();};
+            timer.Tick+=delegate {
+                if(Program.Reopen!=null && Program.Reopen.WaitOne(0) && !editing)Restore();
+                if(rec.Recording||wasRecording||exitPending)RefreshInfo();
+            };
+            Shown+=delegate {
+                tray.Visible=true;Bind();SetPreview(preview);RefreshInfo();timer.Start();
+            };
+            Resize+=delegate {
+                if(WindowState==FormWindowState.Minimized){Hide();rec.PreviewEnabled=false;ClearPicture();}
+            };
+            FormClosing+=delegate(object sender,FormClosingEventArgs e){
+                if(rec.Recording)
+                {
+                    e.Cancel=true;exitPending=true;if(!rec.Stopping)rec.Stop();
+                }
+            };
+            FormClosed+=delegate { Unbind(); };
+            SelectMode(rec.Mode);
+        }
+        protected override void Dispose(bool disposing)
+        {
+            if(disposing)
+            {
+                timer.Dispose();tray.Visible=false;tray.Dispose();menu.Dispose();sizes.Dispose();
+                hint.Dispose();ClearPicture();normal.Dispose();live.Dispose();
+            }
+            base.Dispose(disposing);
+        }
+        void Restore(){Show();WindowState=FormWindowState.Normal;Activate();rec.PreviewEnabled=preview;RefreshInfo();}
+        void ChangeResolution(int h,bool persist)
+        {
+            if(rec.Recording)return;
+            rec.OutputHeight=h;
+            resolution.Text=rec.OutputHeight+"p  ▾";
+            resolution.AccessibleName="Разрешение записи "+rec.OutputHeight+"p";
+            hint.SetToolTip(resolution,"Разрешение записи   "+rec.OutputWidth+" × "+rec.OutputHeight);
+            foreach(ToolStripMenuItem item in sizes.Items)item.Checked=(int)item.Tag==rec.OutputHeight;
+            if(persist) {
+                try {
+                    Directory.CreateDirectory(Path.GetDirectoryName(file));
+                    File.WriteAllText(SizeFile,rec.OutputHeight.ToString());
+                } catch {MessageBox.Show(this,"Не удалось запомнить разрешение. Оно выбрано до закрытия программы.","ShadowClip");}
+            }
+            Invalidate();
+        }
+        void OpenFolder()
+        {
+            try { Directory.CreateDirectory(@"D:\demo");Process.Start("explorer.exe",@"D:\demo"); }
+            catch(Exception e){MessageBox.Show(this,e.Message,"Папка записей");}
+        }
+        void ClearPicture()
+        {
+            Image old=picture.Image;picture.Image=null;if(old!=null)old.Dispose();
+        }
+        void SetPreview(bool on)
+        {
+            preview=on;previewToggle.Active=on;previewToggle.Text=on?"Скрыть просмотр":"Предпросмотр";
+            rec.PreviewEnabled=on&&Visible;picture.Visible=on;
+            ClientSize=new Size(on?1190:W,H);
+            Rectangle work=Screen.FromControl(this).WorkingArea;
+            if(Right>work.Right)Left=Math.Max(work.Left,work.Right-Width);
+            if(!on)ClearPicture();Invalidate();
+        }
+        void LoadOptions()
+        {
+            rec.Mode=1;
+            try {
+                if(!File.Exists(file))return;
+                string[] lines=File.ReadAllLines(file);if(lines.Length!=9)return;
+                int m=int.Parse(lines[0]);rec.Mode=Math.Max(1,Math.Min(6,m));preview=lines[1]=="1";
+                Keys[] k=new Keys[7];for(int i=0;i<7;i++)k[i]=(Keys)int.Parse(lines[i+2]);keys=k;
+            }catch{saveError="Не удалось загрузить настройки.";}
+        }
+        void Save()
+        {
+            try {
+                Directory.CreateDirectory(Path.GetDirectoryName(file));
+                string[] lines=new string[9];lines[0]=rec.Mode.ToString();lines[1]=preview?"1":"0";
+                for(int i=0;i<7;i++)lines[i+2]=((int)keys[i]).ToString();
+                File.WriteAllLines(file,lines);saveError="";
+            }catch{saveError="Не удалось сохранить настройки.";}
+        }
+        void Unbind()
+        {
+            for(int i=0;i<7;i++)if(bound[i]){UnregisterHotKey(Handle,510+i);bound[i]=false;}
+        }
+        void Bind()
+        {
+            var failed=new List<string>();
+            for(int i=0;i<7;i++)
+            {
+                Keys k=keys[i];
+                uint mods=0x4000u|((k&Keys.Alt)!=0?1u:0)|((k&Keys.Control)!=0?2u:0)|((k&Keys.Shift)!=0?4u:0);
+                if(k!=Keys.None)
+                {
+                    bound[i]=RegisterHotKey(Handle,510+i,mods,(uint)(k&Keys.KeyCode));
+                    if(!bound[i])failed.Add(NameOf(k));
+                }
+                buttons[i].Key=bound[i]?NameOf(k):"";buttons[i].Invalidate();
+                hint.SetToolTip(buttons[i],Titles[i]+"   "+buttons[i].Key);
+                items[i].ShortcutKeyDisplayString=buttons[i].Key;
+            }
+            warning=failed.Count==0?"":"Заняты клавиши "+string.Join(", ",failed)+". Назначьте другие.";
+        }
+        void OpenTrim()
+        {
+            if(rec.Recording || editing)return;
+            editing=true;Unbind();menu.Enabled=false;
+            try{
+                using(var dialog=new TrimWindow(rec.FilePath))dialog.ShowDialog(this);
+            }catch(Exception e){MessageBox.Show(this,e.Message,"Обрезка клипа");}
+            finally{menu.Enabled=true;editing=false;Bind();RefreshInfo();}
+        }
+        void Configure()
+        {
+            editing=true;Unbind();
+            try{
+                using(var dialog=new KeyDialog(keys))
+                {
+                    if(dialog.ShowDialog(this)==DialogResult.OK){keys=dialog.KeysList;Save();}
+                }
+            }finally{editing=false;Bind();RefreshInfo();}
+        }
+        protected override void WndProc(ref Message msg)
+        {
+            if(msg.Msg==0x312&&!editing)
+            {
+                int n=msg.WParam.ToInt32()-510;
+                if(n>=0&&n<7){if(n==0)Toggle();else SelectMode(n);return;}
+            }
+            base.WndProc(ref msg);
+        }
+        void Toggle()
+        {
+            if(rec.Stopping||exitPending||editing)return;
+            try{
+                if(rec.Recording)rec.Stop();else {ClearPicture();rec.Start();}
+            }catch(Exception e){MessageBox.Show(this,e.Message,"Запись");}
+            RefreshInfo();
+        }
+        void SelectMode(int m)
+        {
+            if(rec.Mode!=m){rec.Mode=m;ClearPicture();Save();}
+            for(int i=1;i<=6;i++){buttons[i].Active=items[i].Checked=i==m;buttons[i].Invalidate();}
+            RefreshInfo();
+        }
+        static string SizeText(long n)
+        {
+            if(n<0)return "—";
+            if(n>=1073741824L)return (n/1073741824.0).ToString("0.#")+" ГБ";
+            return (n/1048576.0).ToString("0.#")+" МБ";
+        }
+        string Elapsed()
+        {
+            TimeSpan t=rec.Duration;
+            return ((int)t.TotalHours).ToString("00")+":"+t.Minutes.ToString("00")+":"+t.Seconds.ToString("00");
+        }
+        string Mic()
+        {
+            int mode=rec.Mode;
+            if(mode==2)return rec.Recording&&rec.MicActive?"Микрофон включён":"Микрофон по X";
+            if(mode==1||mode==4)return rec.Recording?(rec.MicActive?"Микрофон включён":"Микрофон неактивен"):"С микрофоном";
+            return "Без микрофона";
+        }
+        void RefreshInfo()
+        {
+            bool recording=rec.Recording,stopping=rec.Stopping;
+            trim.Enabled=!recording;
+            resolution.Enabled=!recording;
+            if(exitPending&&!recording){timer.Stop();Close();return;}
+            timer.Interval=(Visible && recording)?(preview?175:300):500;
+            string action=stopping?"Сохранение…":recording?"Остановить запись":"Начать запись";
+            buttons[0].Active=recording;buttons[0].Text=items[0].Text=action;buttons[0].Enabled=items[0].Enabled=!stopping;
+            if(buttons[0].AccessibleName!=action)buttons[0].AccessibleName=action;
+            if(wasRecording!=recording||lastMode!=rec.Mode)
+            {
+                Icon=tray.Icon=recording?live:normal;
+                wasRecording=recording;lastMode=rec.Mode;
+                Text=(recording?"● Запись   ·   ":"")+"ShadowClip";
+            }
+            string issue=!string.IsNullOrEmpty(rec.Error)?rec.Error:!string.IsNullOrEmpty(rec.Status)?rec.Status:warning!=""?warning:saveError;
+            string tip=(recording?"Запись  "+Elapsed():"ShadowClip")+"   ·   "+Titles[rec.Mode];
+            if(tray.Text!=tip)tray.Text=tip;
+            if(!Visible)return;
+            string path=rec.FilePath;
+            string message=!string.IsNullOrEmpty(issue)?issue:!recording&&!string.IsNullOrEmpty(path)?"Сохранено в "+path:
+                recording?"Режим можно сменить во время записи. Видео сохранится в одном файле.":@"Папка записей   D:\demo";
+            if(notice.Text!=message){notice.Text=message;hint.SetToolTip(notice,message.Length>90?message:"");}
+            notice.ForeColor=string.IsNullOrEmpty(issue)?Theme.Gray:Theme.Red;
+            if(preview&&recording)
+            {
+                Bitmap pic=rec.TakePreview();
+                if(pic!=null){ClearPicture();picture.Image=pic;}
+            }
+            else if(picture.Image!=null)ClearPicture();
+            Invalidate(new Rectangle(20,72,740,106));if(preview)Invalidate(new Rectangle(772,385,410,170));
+        }
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g=e.Graphics;
+            if(e.ClipRectangle.Top<72)
+            {
+                Theme.DrawIcon(g,0,24,26,Theme.Violet);
+                Theme.Text(g,"ShadowClip",Theme.Logo,Theme.White,60,17,145,40);
+                Theme.Text(g,"30 FPS   /   NVENC",Theme.Body,Theme.Gray,305,18,139,40);
+            }
+            if(e.ClipRectangle.IntersectsWith(new Rectangle(20,72,740,96)))
+            {
+                Theme.Round(g,new Rectangle(24,73,732,94),14,Theme.Tile,Theme.Border);
+                bool active=rec.Recording;Color state=active?Theme.Red:Theme.Mint;
+                using(Brush b=new SolidBrush(state))g.FillEllipse(b,45,95,9,9);
+                Theme.Text(g,active?(rec.Stopping?"Сохранение":"Идёт запись"):"Готово",Theme.Body,state,62,86,142,24);
+                Theme.Text(g,Elapsed(),Theme.Time,Theme.White,42,110,156,40);
+                string[] values={SizeText(rec.FileSize),SizeText(rec.FreeBytes),rec.Dropped.ToString()};
+                string[] captions={"Размер","Свободно","Пропуски"};
+                for(int i=0;i<3;i++)
+                {
+                    Theme.Text(g,captions[i],Theme.Small,Theme.Gray,214+i*110,87,107,24);
+                    Theme.Text(g,values[i],Theme.Title,i==2&&rec.Dropped>0?Theme.Red:Theme.White,214+i*110,112,107,36);
+                }
+                Color mic=active&&rec.MicActive?Theme.Mint:Theme.Gray;
+                Theme.Text(g,"GM7",Theme.Small,Theme.Gray,554,87,160,24);
+                using(Brush b=new SolidBrush(mic))g.FillEllipse(b,554,126,8,8);
+                Theme.Text(g,Mic(),Theme.Body,mic,570,112,180,36);
+            }
+            if(e.ClipRectangle.Bottom>178)
+                Theme.Text(g,"Режим записи",Theme.Title,Theme.White,24,179,300,35);
+            if(preview)
+            {
+                Theme.Text(g,"Предпросмотр",Theme.Title,Theme.White,782,98,380,42,true);
+                Theme.Text(g,rec.Recording?Titles[rec.Mode]:"Появится во время записи",Theme.Strong,Theme.Gray,782,390,384,44,true);
+                Theme.Text(g,rec.OutputWidth+" × "+rec.OutputHeight+"    ·    30 FPS    ·    H.264",Theme.Body,Theme.Gray,782,438,384,29,true);
+            }
+        }
+    }
+    internal sealed class KeyDialog : Form
+    {
+        public readonly Keys[] KeysList;
+        readonly TextBox[] fields=new TextBox[7];
+        readonly Label error=new Label();
+        public KeyDialog(Keys[] keys)
+        {
+            Theme.Dark(this); Text="Горячие клавиши"; MinimizeBox=false; ShowIcon=false;
+            StartPosition=FormStartPosition.CenterParent; ClientSize=new Size(500,500);
+            KeysList=(Keys[])keys.Clone();
+            var intro=new Label();
+            intro.Bounds=new Rectangle(24,18,450,50);intro.ForeColor=Theme.Gray;
+            intro.Text="Выберите поле и нажмите новое сочетание. Delete убирает привязку. Для микрофона в GMod удерживайте X (Ч).";
+            Controls.Add(intro);
+            for(int i=0;i<7;i++)
+            {
+                int n=i;
+                Label label=new Label();
+                label.Text=MainWindow.Titles[i];label.Font=Theme.Strong;label.TextAlign=ContentAlignment.MiddleLeft;
+                label.Bounds=new Rectangle(24,77+43*i,228,32);Controls.Add(label);
+                TextBox t=fields[i]=new TextBox();
+                t.ReadOnly=true;t.TextAlign=HorizontalAlignment.Center;t.BorderStyle=BorderStyle.FixedSingle;
+                t.ForeColor=Theme.Violet;t.BackColor=Theme.Tile;t.Font=Theme.Title;t.AccessibleName=label.Text;
+                t.Bounds=new Rectangle(255,79+43*i,219,32);Controls.Add(t);
+                t.KeyDown+=delegate(object sender,KeyEventArgs e)
+                {
+                    if(e.KeyCode==Keys.Tab||e.KeyCode==Keys.Escape)return;
+                    e.SuppressKeyPress=true;e.Handled=true;
+                    Keys k=e.KeyCode;
+                    if(k==Keys.Menu||k==Keys.ControlKey||k==Keys.ShiftKey||k==Keys.LWin||k==Keys.RWin)return;
+                    if(k==Keys.Delete||k==Keys.Back)KeysList[n]=Keys.None;
+                    else if(k==Keys.X||k==Keys.F12||k==Keys.Return||(k==Keys.F4&&e.Alt))
+                    {error.Text="Эта клавиша зарезервирована.";return;}
+                    else if(e.Modifiers==Keys.None&&(k<Keys.F1||k>Keys.F24))
+                    {error.Text="Выберите F-клавишу или сочетание с Ctrl, Shift или Alt.";return;}
+                    else KeysList[n]=e.KeyData;
+                    UpdateFields();
+                };
+            }
+            error.ForeColor=Theme.Red;error.Bounds=new Rectangle(24,377,456,48);Controls.Add(error);
+            new TileButton("Сбросить",24,439,125,40,this).Click+=delegate {Array.Copy(MainWindow.DefaultKeys(),KeysList,7);UpdateFields();};
+            TileButton cancel=new TileButton("Отмена",204,439,126,40,this);cancel.DialogResult=DialogResult.Cancel;CancelButton=cancel;
+            TileButton ok=new TileButton("Сохранить",342,439,132,40,this);ok.Active=true;
+            ok.Click+=delegate {if(UpdateFields())DialogResult=DialogResult.OK;};
+            UpdateFields();
+        }
+        bool UpdateFields()
+        {
+            error.Text="";HashSet<Keys> used=new HashSet<Keys>();
+            for(int i=0;i<7;i++)
+            {
+                Keys k=KeysList[i];fields[i].Text=k==Keys.None?"—":MainWindow.NameOf(k);
+                if(k!=Keys.None&&!used.Add(k))error.Text="Выберите разные сочетания. Повторяется "+MainWindow.NameOf(k)+".";
+            }
+            return error.Text=="";
+        }
+    }
+}

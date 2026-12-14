@@ -1,0 +1,31 @@
+param([switch]$Tests)
+$ErrorActionPreference = 'Stop'
+Push-Location -LiteralPath $PSScriptRoot
+try {
+$compiler = Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+$flags = @('/nologo','/unsafe','/platform:x64','/optimize+','/codepage:65001','/r:System.Drawing.dll','/r:System.Windows.Forms.dll')
+$wpf = Join-Path (Split-Path $compiler) 'WPF'
+$flags += @('/r:System.Xaml.dll',"/r:$wpf\WindowsBase.dll","/r:$wpf\PresentationCore.dll","/r:$wpf\PresentationFramework.dll","/r:$wpf\WindowsFormsIntegration.dll")
+$source = (Get-ChildItem -LiteralPath . -Filter '*.cs' -File).FullName
+New-Item -ItemType Directory -Force bin | Out-Null
+& $compiler @flags /target:winexe /win32icon:clip.ico /out:bin/ShadowClip.exe $source
+if ($LASTEXITCODE) {throw 'Compilation failed'}
+if ($Tests) {
+    & $compiler @flags /main:ShadowClip.TrimWindow /out:bin/TrimTest.exe (Resolve-Path tests/TrimTest.cs).Path $source
+    if ($LASTEXITCODE) {throw 'Trim test compilation failed'}
+    & $compiler @flags /main:Trial /out:bin/Trial.exe (Resolve-Path tests/Trial.cs).Path $source
+    if ($LASTEXITCODE) {throw 'Trial compilation failed'}
+    & $compiler @flags /out:bin/Perf.exe (Resolve-Path tests/Perf.cs).Path
+    if ($LASTEXITCODE) {throw 'Perf compilation failed'}
+    & $compiler @flags /target:winexe /out:bin/ClipFixture.exe (Resolve-Path tests/ClipFixture.cs).Path
+    if ($LASTEXITCODE) {throw 'Fixture compilation failed'}
+    & $compiler @flags /define:CAPTURE_FIXTURE /out:bin/Restart.exe (Resolve-Path tests/Restart.cs).Path (Resolve-Path Video.cs).Path
+    if ($LASTEXITCODE) {throw 'Restart test compilation failed'}
+}
+if (Test-Path -LiteralPath '..\ffmpeg.exe') {
+    Copy-Item -LiteralPath '..\ffmpeg.exe' -Destination 'bin\ffmpeg.exe'
+} else {
+    Write-Output 'Copy ffmpeg.exe from the portable package to bin before running.'
+}
+Write-Output 'Built bin\ShadowClip.exe'
+} finally { Pop-Location }

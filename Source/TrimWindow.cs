@@ -1,0 +1,293 @@
+using System;
+using System.IO;
+using System.Drawing;
+using System.Windows.Forms;
+using System.Windows.Forms.Integration;
+using System.Threading;
+using System.Diagnostics;
+using Player=System.Windows.Controls.MediaElement;
+using State=System.Windows.Controls.MediaState;
+
+namespace ShadowClip
+{
+    internal sealed partial class TrimWindow:Form
+    {
+        const double MinLength=0.034;
+        readonly Player movie=new Player { LoadedBehavior=State.Manual,UnloadedBehavior=State.Manual,
+            ScrubbingEnabled=true,IsMuted=true,Stretch=System.Windows.Media.Stretch.Uniform };
+        readonly ElementHost display=new ElementHost();
+        readonly ClipBar bar=new ClipBar();
+        readonly System.Windows.Forms.Timer tick=new System.Windows.Forms.Timer{Interval=33};
+        readonly TextBox begin,finish;
+        readonly TileButton choose,latest,play,watch,save,markIn,markOut,reset;
+        readonly Label file,clock,length,status;
+        readonly Panel tools=new Panel();
+        string source="",recent="";
+        bool ready,playing,selection,closeAfter;
+        ClipExport job;
+        int progress;
+        double minimum {get{return Math.Min(MinLength,bar.Total);}}
+        public TrimWindow(string last)
+        {
+            Theme.Dark(this); Text="ShadowClip   ·   Обрезка клипа"; ShowIcon=false;
+            StartPosition=FormStartPosition.CenterParent;ClientSize=new Size(922,644);
+            DoubleBuffered=true; KeyPreview=true; AllowDrop=true;
+            LabelAt("Обрезка клипа",24,14,187,38,Theme.Logo,Theme.White);
+            file=LabelAt("Выберите видео или перетащите его сюда",219,17,344,32,Theme.Body,Theme.Gray);
+            latest=new TileButton("Последняя запись",570,15,160,36,this);
+            choose=new TileButton("Открыть видео",740,15,158,36,this){Active=true};
+            recent=last;
+            if(!File.Exists(recent)) {
+                try {
+                    FileInfo found=null;
+                    foreach(var f in new DirectoryInfo(Recorder.Target).EnumerateFiles("*.mp4")) {
+                        if(f.Length>0 && !f.Name.StartsWith(".") && (found==null||f.LastWriteTimeUtc>found.LastWriteTimeUtc))found=f;
+                    }
+                    if(found!=null)recent=found.FullName;
+                }catch{}
+            }
+            latest.Enabled=File.Exists(recent);
+            latest.Click+=delegate {LoadVideo(recent);};
+            choose.Click+=delegate {Choose();};
+
+            var empty=LabelAt("Выберите «Открыть видео» или «Последняя запись»",24,68,592,333,Theme.Title,Theme.Gray);
+            empty.TextAlign=ContentAlignment.MiddleCenter;empty.BackColor=Color.FromArgb(8,10,14);
+            display.Bounds=empty.Bounds;display.BackColor=Color.Black;
+            display.TabStop=false;display.Child=movie;display.AccessibleName="Видео";Controls.Add(display);display.BringToFront();display.Visible=false;
+            movie.MediaOpened+=delegate{
+                if(movie.Source==null||job!=null||IsDisposed)return;
+                movie.Pause();
+                if(!movie.NaturalDuration.HasTimeSpan || movie.NaturalDuration.TimeSpan.TotalSeconds<0.034 || movie.NaturalVideoWidth<1){
+                    Failed();return;
+                }
+                ready=true;movie.IsMuted=false;
+                bar.Total=Math.Round(movie.NaturalDuration.TimeSpan.TotalSeconds,3);
+                bar.LeftTime=0;bar.RightTime=bar.Total;
+                EnableTools();Seek(0); ShowRange();Hint();
+            };
+            movie.MediaFailed+=delegate{if(!IsDisposed && movie.Source!=null)Failed();};
+            movie.MediaEnded+=delegate {if(ready){Pause();Seek(selection?bar.RightTime:bar.Total);}};
+            movie.MouseLeftButtonDown+=delegate {TogglePlay();};
+            tools.Bounds=new Rectangle(636,68,262,333);tools.BackColor=Theme.Tile;
+            Controls.Add(tools);
+            LabelAt("Начало",652,77,215,26,Theme.Strong,Theme.Violet);
+            begin=TimeField(107,"Начало фрагмента");
+            markIn=new TileButton("Задать начало   [ I ]",652,148,230,34,this);
+            LabelAt("Конец",652,190,215,26,Theme.Strong,Theme.Violet);
+            finish=TimeField(220,"Конец фрагмента");
+            markOut=new TileButton("Задать конец   [ O ]",652,261,230,34,this);
+            LabelAt("Длительность",652,308,113,26,Theme.Body,Theme.Gray);
+            length=LabelAt("—",762,308,120,26,Theme.Strong,Theme.Mint);
+            length.TextAlign=ContentAlignment.MiddleRight;
+            reset=new TileButton("Весь ролик",652,350,230,33,this);
+            tools.SendToBack();
+            markIn.Click+=delegate{Mark(1);};markOut.Click+=delegate{Mark(2);};
+            reset.Click+=delegate{Pause();bar.LeftTime=0;bar.RightTime=bar.Total;ShowRange();Seek(0);Hint();};
+            play=new TileButton("▶   Пуск",24,417,111,37,this);
+            play.Click+=delegate{TogglePlay();};
+            clock=LabelAt("00:00:00.000  /  00:00:00.000",148,416,288,39,Theme.Strong,Theme.White);
+            watch=new TileButton("Смотреть отрезок",445,417,171,37,this){Active=true};
+            watch.Click+=delegate {if(playing&&selection)Pause();else if(ApplyInputs()){Seek(bar.LeftTime);Play(true);}};
+            LabelAt("←  →   Шаг 0,1 с    ·    Пробел  Пауза",638,417,260,37,Theme.Small,Theme.Gray);
+            bar.Bounds=new Rectangle(24,465,874,83);Controls.Add(bar);
+            bar.MoveTo=delegate(int action,double value){
+                if(!ready||job!=null)return;
+                Pause();
+                if(action==1)bar.LeftTime=Math.Min(value,bar.RightTime-minimum);
+                if(action==2)bar.RightTime=Math.Max(value,bar.LeftTime+minimum);
+                ShowRange();Seek(action==1?bar.LeftTime:action==2?bar.RightTime:value);Hint();
+            };
+            status=LabelAt("Оригинал останется без изменений.",24,561,590,60,Theme.Body,Theme.Gray);
+            save=new TileButton("Сохранить отрезок",636,566,262,50,this){Scene=-2};
+            save.Click+=delegate {if(job!=null)CancelJob();else SaveClip();};
+            tick.Tick+=delegate{
+                if(job!=null){if(!closeAfter)Note("Сохранение видео   "+progress+" %",Theme.Mint);return;}
+                if(!playing||!ready)return;
+                double t=movie.Position.TotalSeconds;
+                if(selection&&t>=bar.RightTime){Pause();Seek(bar.RightTime);}
+                else Head(t);
+            };
+            DragEnter+=delegate(object sender,DragEventArgs e){
+                if(job==null && e.Data.GetDataPresent(DataFormats.FileDrop))e.Effect=DragDropEffects.Copy;
+            };
+            DragDrop+=delegate(object sender,DragEventArgs e){
+                var files=e.Data.GetData(DataFormats.FileDrop) as string[];
+                if(files!=null && files.Length>0 && job==null)LoadVideo(files[0]);
+            };
+            FormClosing+=delegate(object sender,FormClosingEventArgs e){
+                if(job!=null){e.Cancel=true;closeAfter=true;CancelJob();}
+                else {ready=false;tick.Stop();movie.Close();movie.Source=null;}
+            };
+            EnableTools();
+        }
+        Label LabelAt(string text,int x,int y,int w,int h,Font font,Color color)
+        {
+            var l=new Label{Text=text,Bounds=new Rectangle(x,y,w,h),AutoEllipsis=true,
+                ForeColor=color,Font=font,TextAlign=ContentAlignment.MiddleLeft,
+                BackColor=x>=650&&y>=68&&y<401?Theme.Tile:Theme.Bg};
+            Controls.Add(l);return l;
+        }
+        TextBox TimeField(int y,string name)
+        {
+            var field=new TextBox{AccessibleName=name,Bounds=new Rectangle(652,y,230,34),Font=Theme.Logo,
+                TextAlign=HorizontalAlignment.Center,BorderStyle=BorderStyle.FixedSingle,
+                ForeColor=Theme.White,BackColor=Theme.Bg,MaxLength=16};
+            field.Enter+=delegate {Pause();field.SelectAll();};
+            field.Leave+=delegate {if(ready && job==null)ApplyInputs();};
+            field.KeyDown+=delegate(object sender,KeyEventArgs e) {
+                if(e.KeyCode==Keys.Enter){
+                    e.SuppressKeyPress=true;
+                    if(ApplyInputs()){Seek(field==begin?bar.LeftTime:bar.RightTime);play.Focus();}
+                }
+                if(e.KeyCode==Keys.Escape){e.SuppressKeyPress=true;ShowRange();Hint();play.Focus();}
+            };
+            Controls.Add(field);return field;
+        }
+        void Note(string text,Color color){status.Text=text;status.ForeColor=color;}
+        void Hint(){Note("Перетащите фиолетовые границы или введите время начала и конца.\nВыбранный отрезок сохранится в новый MP4.",Theme.Gray);}
+        void EnableTools()
+        {
+            bool busy=job!=null;
+            foreach(Control c in new Control[]{begin,finish,watch,play,bar,markIn,markOut,reset})c.Enabled=ready&&!busy;
+            save.Enabled=ready||busy;choose.Enabled=!busy;latest.Enabled=!busy&&File.Exists(recent);
+            save.Text=save.AccessibleName=busy?"Отменить сохранение":"Сохранить отрезок";
+        }
+        void Failed()
+        {
+            ready=false;playing=false;tick.Stop();movie.Close();movie.Source=null;
+            display.Visible=false;EnableTools();
+            Note("Не удалось открыть видео. Проверьте файл и наличие видеокодека Windows. Поддерживаются записи ShadowClip в MP4.",Theme.Red);
+        }
+        void Choose()
+        {
+            Pause();
+            using(var fd=new OpenFileDialog{Title="Выберите видео для обрезки",Filter="Видеофайлы|*.mp4;*.mov;*.m4v;*.mkv;*.webm;*.avi",
+                CheckFileExists=true,RestoreDirectory=true,InitialDirectory=String.IsNullOrEmpty(source)?Recorder.Target:Path.GetDirectoryName(source)})
+                if(fd.ShowDialog(this)==DialogResult.OK)LoadVideo(fd.FileName);
+        }
+        internal void LoadVideo(string path)
+        {
+            if(job!=null)return;
+            try {
+                string ext=Path.GetExtension(path).ToLowerInvariant();
+                if(!File.Exists(path) || path.StartsWith(@"\\") || Array.IndexOf(new[]{".mp4",".m4v",".mov",".avi",".mkv",".webm"},ext)<0){
+                    Note("Выберите видео на локальном диске.",Theme.Red);return;
+                }
+                Pause();ready=false;movie.Close();movie.Source=null;
+                source=Path.GetFullPath(path);file.Text=Path.GetFileName(source);
+                bar.Total=bar.LeftTime=bar.Head=bar.RightTime=0;
+                ShowRange();Head(0);EnableTools();
+                display.Visible=true;Note("Открываю видео…",Theme.Gray);
+                movie.IsMuted=true;movie.Source=new Uri(source,UriKind.Absolute);movie.Play();
+            }catch{Failed();}
+        }
+        void ShowRange()
+        {
+            begin.Text=ClipTime.Print(bar.LeftTime);finish.Text=ClipTime.Print(bar.RightTime);
+            length.Text=ClipTime.Print(bar.RightTime-bar.LeftTime);bar.Invalidate();
+        }
+        bool ApplyInputs()
+        {
+            if(!ready)return false;
+            if(begin.Text==ClipTime.Print(bar.LeftTime)&&finish.Text==ClipTime.Print(bar.RightTime))return true;
+            double a,b;
+            if(!ClipTime.Parse(begin.Text,out a)||!ClipTime.Parse(finish.Text,out b)||b-a<minimum-0.00001||b>bar.Total+0.00001) {
+                Note("Укажите начало раньше конца, в пределах ролика. Например, 00:01:20.500 или 80,5 секунды.",Theme.Red);
+                return false;
+            }
+            bar.LeftTime=a;bar.RightTime=b;ShowRange();Hint();return true;
+        }
+        void Head(double t)
+        {
+            bar.Head=Math.Min(bar.Total,Math.Max(0,t));bar.Invalidate();
+            clock.Text=ClipTime.Print(bar.Head)+"  /  "+ClipTime.Print(bar.Total);
+        }
+        void Seek(double t)
+        {
+            Pause();Head(t);movie.Position=TimeSpan.FromSeconds(Math.Min(bar.Head,Math.Max(0,bar.Total-.001)));
+        }
+        void Mark(int action)
+        {
+            Pause();
+            if(action==1 && bar.Head<=bar.RightTime-minimum)bar.LeftTime=bar.Head;
+            else if(action==2 && bar.Head>=bar.LeftTime+minimum)bar.RightTime=bar.Head;
+            else {Note("Начало должно быть раньше конца. Измените позицию на шкале.",Theme.Red);return;}
+            ShowRange();Hint();
+        }
+        void Pause()
+        {
+            if(!playing)return;
+            playing=false;tick.Stop();movie.Pause();
+            play.Text=play.AccessibleName="▶   Пуск";watch.Text=watch.AccessibleName="Смотреть отрезок";
+        }
+        void Play(bool part)
+        {
+            if(!ready||job!=null)return;
+            selection=part;playing=true;movie.Play();
+            movie.Position=TimeSpan.FromSeconds(bar.Head);
+            tick.Interval=33;tick.Start();
+            play.Text=play.AccessibleName="Ⅱ   Пауза";
+            watch.Text=watch.AccessibleName=part?"Пауза отрезка":"Смотреть отрезок";
+        }
+        void TogglePlay()
+        {
+            if(!ready||job!=null)return;
+            if(playing){Pause();return;}
+            if(bar.Head>=bar.Total-.005)Seek(0);
+            Play(false);
+        }
+        protected override bool ProcessCmdKey(ref Message msg, Keys key)
+        {
+            if(job==null && ready && !begin.Focused && !finish.Focused) {
+                if(key==Keys.Space){TogglePlay();return true;}
+                if(key==Keys.I || key==Keys.O){Mark(key==Keys.I?1:2);return true;}
+                if(key==Keys.Left || key==Keys.Right){Seek(bar.Head+(key==Keys.Left?-.1:.1));return true;}
+            }
+            return base.ProcessCmdKey(ref msg,key);
+        }
+        void CancelJob()
+        {
+            if(job==null)return;
+            tick.Stop();Note("Отмена сохранения…",Theme.Gray);job.Cancel();
+        }
+        void SaveClip()
+        {
+            Pause();
+            if(!ApplyInputs())return;
+            string dest;
+            using(var sd=new SaveFileDialog { Filter="Видео MP4|*.mp4",AddExtension=true,DefaultExt="mp4",RestoreDirectory=true,
+                Title="Сохранить отрезок в новый файл",InitialDirectory=Path.GetDirectoryName(source),OverwritePrompt=false,
+                FileName=Path.GetFileNameWithoutExtension(source)+" — клип "+DateTime.Now.ToString("HH-mm-ss")+".mp4"}) {
+                if(sd.ShowDialog(this)!=DialogResult.OK)return;
+                dest=sd.FileName;
+            }
+            ExportTo(dest);
+        }
+        void ExportTo(string dest)
+        {
+            if(File.Exists(dest)||Path.GetExtension(dest).ToLowerInvariant()!=".mp4"||dest.StartsWith(@"\\"))
+                {Note("Укажите новое имя с расширением .mp4 на локальном диске. Существующие файлы защищены.",Theme.Red);return;}
+            string src=source;double start=bar.LeftTime,end=bar.RightTime;
+            var worker=new ClipExport();job=worker;progress=0;
+            EnableTools();tick.Interval=150;tick.Start();
+            new Thread(delegate(){
+                string error=null;bool cancelled=false;
+                try {worker.Run(src,dest,start,end,delegate(int p){Interlocked.Exchange(ref progress,p);});}
+                catch(OperationCanceledException){cancelled=true;}
+                catch(Exception ex){error=ex.Message;}
+                BeginInvoke((Action)delegate{
+                    tick.Stop();job=null;EnableTools();
+                    if(closeAfter){Close();return;}
+                    if(cancelled)Note("Сохранение отменено. Оригинал не изменён.",Theme.Gray);
+                    else if(error!=null)Note(error,Theme.Red);
+                    else Note("Клип сохранён\n"+dest,Theme.Mint);
+                });
+            }){IsBackground=false,Name="ShadowClip export"}.Start();
+        }
+        protected override void Dispose(bool disposing)
+        {
+            if(disposing) {tick.Dispose();movie.Close();}
+            base.Dispose(disposing);
+        }
+    }
+}

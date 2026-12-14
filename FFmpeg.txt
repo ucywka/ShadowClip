@@ -1,0 +1,16 @@
+﻿ShadowClip запускает отдельную неизменённую программу ffmpeg.exe как локальный
+процесс на время записи. В комплекте версия n8.1.4-18-g22b33bc196-20261213
+для Windows x64, LGPL v3 или более поздняя. Copyright (c) 2000–2026 FFmpeg developers.
+Текст лицензии прилагается в LICENSE-FFmpeg.txt и GPL-3.0.txt.
+Сведения о параметрах сборки выводит команда .\ffmpeg.exe -buildconf.
+
+FFmpeg   https://ffmpeg.org/
+Исходный код FFmpeg   https://github.com/FFmpeg/FFmpeg/tree/22b33bc196
+Скрипты сборки   https://github.com/FFmpeg-Builds/FFmpeg-Builds
+Сборки за 13 декабря 2026 года
+https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/tag/autobuild-2026-12-13-12-49
+
+Архив ffmpeg-n8.1-latest-win64-lgpl-8.1.zip, SHA-256
+D87FA4D23B514A454250A101693CC57E5A47127BC4D5FEE70300C017D645A7F2
+Файл ffmpeg.exe, SHA-256
+AB0561DC768C27A17B7A563B0A6AA807DAE45D36C435CBBC58ACFF6FA637DA10

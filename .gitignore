@@ -1,0 +1,12 @@
+bin/
+obj/
+.vs/
+*.exe
+*.dll
+*.pdb
+*.zip
+*.mp4
+*.mkv
+*.mov
+*.ini
+*.user
