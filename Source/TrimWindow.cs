@@ -27,25 +27,58 @@ namespace ShadowClip
         ClipExport job;
         int progress;
         double minimum {get{return Math.Min(MinLength,bar.Total);}}
-        public TrimWindow(string last)
+        readonly Recorder recorder;
+        readonly TileButton capture;
+        string lastSuccess="";
+        bool wasCapturing;
+        public bool IsExporting {get{return job!=null;}}
+        public void PauseForRecord(){Pause();}
+        bool CurrentFile(string path)
         {
+            return recorder!=null && recorder.Recording && String.Equals(recorder.FilePath,path,StringComparison.OrdinalIgnoreCase);
+        }
+        public void UpdateRecent()
+        {
+            recent="";
+            try {
+                FileInfo found=null;
+                foreach(var f in new DirectoryInfo(Recorder.Target).EnumerateFiles("*.mp4")) {
+                    if(!CurrentFile(f.FullName)&&f.Length>0&&!f.Name.StartsWith(".")&&(found==null||f.LastWriteTimeUtc>found.LastWriteTimeUtc))found=f;
+                }
+                if(found!=null)recent=found.FullName;
+            }catch{}
+            latest.Enabled=File.Exists(recent)&&job==null;
+        }
+        public void UpdateRecording(string elapsed)
+        {
+            if(recorder==null||IsDisposed)return;
+            bool running=recorder.Recording;
+            if(!running&&lastSuccess!=recorder.LastCompleted && !String.IsNullOrEmpty(recorder.LastCompleted)){
+                recent=lastSuccess=recorder.LastCompleted;latest.Enabled=File.Exists(recent)&&job==null;
+            }
+            bool report=wasCapturing&&!running && recorder.Error!="";
+            wasCapturing=running;
+            if(report)MessageBox.Show(this,recorder.Error,"Ошибка записи");
+            string action=recorder.Stopping?"Сохранение…":running?"■  "+elapsed:"Начать запись";
+            capture.Text=capture.AccessibleName=action;
+            capture.Enabled=!recorder.Stopping;
+            capture.Active=running;
+            Text=(running?"● Запись   ·   ":"")+"ShadowClip   ·   Обрезка клипа";
+        }
+        public TrimWindow(string last,Recorder active=null,Action toggle=null)
+        {
+            recorder=active;
             Theme.Dark(this); Text="ShadowClip   ·   Обрезка клипа"; ShowIcon=false;
-            StartPosition=FormStartPosition.CenterParent;ClientSize=new Size(922,644);
+            StartPosition=FormStartPosition.CenterScreen;ClientSize=new Size(922,644);
             DoubleBuffered=true; KeyPreview=true; AllowDrop=true;
             LabelAt("Обрезка клипа",24,14,187,38,Theme.Logo,Theme.White);
-            file=LabelAt("Выберите видео или перетащите его сюда",219,17,344,32,Theme.Body,Theme.Gray);
+            file=LabelAt("Перетащите видео сюда",212,17,186,32,Theme.Body,Theme.Gray);
+            capture=new TileButton("Начать запись",403,15,157,36,this){Visible=recorder!=null};
+            capture.Click+=delegate {if(toggle!=null)toggle();};
             latest=new TileButton("Последняя запись",570,15,160,36,this);
             choose=new TileButton("Открыть видео",740,15,158,36,this){Active=true};
-            recent=last;
-            if(!File.Exists(recent)) {
-                try {
-                    FileInfo found=null;
-                    foreach(var f in new DirectoryInfo(Recorder.Target).EnumerateFiles("*.mp4")) {
-                        if(f.Length>0 && !f.Name.StartsWith(".") && (found==null||f.LastWriteTimeUtc>found.LastWriteTimeUtc))found=f;
-                    }
-                    if(found!=null)recent=found.FullName;
-                }catch{}
-            }
+            recent=lastSuccess=last;
+            if(!File.Exists(recent)||CurrentFile(recent))UpdateRecent();
             latest.Enabled=File.Exists(recent);
             latest.Click+=delegate {LoadVideo(recent);};
             choose.Click+=delegate {Choose();};
@@ -168,6 +201,7 @@ namespace ShadowClip
         internal void LoadVideo(string path)
         {
             if(job!=null)return;
+            if(CurrentFile(path)){Note("Этот файл ещё записывается. Откройте завершённый ролик.",Theme.Red);return;}
             try {
                 string ext=Path.GetExtension(path).ToLowerInvariant();
                 if(!File.Exists(path) || path.StartsWith(@"\\") || Array.IndexOf(new[]{".mp4",".m4v",".mov",".avi",".mkv",".webm"},ext)<0){

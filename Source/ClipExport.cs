@@ -70,6 +70,7 @@ namespace ShadowClip
                         Action<int> progress)
         {
             string temp = null;
+            EncoderChoice.BeginExport();
             try
             {
                 CheckCancelled();
@@ -93,14 +94,50 @@ namespace ShadowClip
 
                 // Input seeking decodes from the previous sync point and discards
                 // frames before the requested timestamp. The output duration is relative.
-                string args = "-nostdin -hide_banner -loglevel error -n -nostats -progress pipe:1" +
+                string prefix = "-nostdin -hide_banner -loglevel error -n -nostats -progress pipe:1 -filter_threads 1 -threads 2" +
                     " -protocol_whitelist file -f " + format + " -ss " + Seconds(startSeconds) +
                     " -accurate_seek -i \"" + src + "\" -t " + Seconds(length) +
-                    " -map 0:V:0 -map 0:a:0? -map_metadata -1 -map_chapters -1" +
-                    " -vf setpts=PTS-STARTPTS -c:v h264_nvenc -preset p5 -tune hq -rc constqp -qp 19 -profile:v high" +
-                    " -pix_fmt yuv420p -fps_mode passthrough -c:a aac -b:a 192k -ar 48000 -ac 2" +
+                    " -map 0:V:0 -map 0:a:0? -map_metadata -1 -map_chapters -1";
+                string suffix = " -fps_mode passthrough -c:a aac -b:a 192k -ar 48000 -ac 2" +
                     " -movflags +faststart -f mp4 \"" + temp + "\"";
+                string id = EncoderChoice.Select(true);
+                CheckCancelled();
+                if (!TryExport(exe, prefix+EncoderChoice.ExportArgs(id)+suffix, temp, length, progress))
+                {
+                    // Hardware may be busy since the probe, or reject a particular resolution.
+                    CheckCancelled();
+                    File.Delete(temp);
+                    EncoderChoice.Invalidate();
+                    id=EncoderChoice.SoftwareExport(id);
+                    if (!TryExport(exe,prefix+EncoderChoice.ExportArgs(id)+suffix,temp,length,progress))
+                        throw new InvalidDataException("Не удалось создать клип. Проверьте видеокодек и доступ к файлу.");
+                }
+                lock (gate)
+                {
+                    CheckCancelled();
+                    // Same volume, no replacement, even if a different writer won the race.
+                    File.Move(temp, dst);
+                    committed = true;
+                    temp = null;
+                }
+            }
+            catch (OperationCanceledException) { throw; }
+            catch (InvalidDataException) { CheckCancelled(); throw; }
+            catch (Exception ex)
+            {
+                CheckCancelled();
+                throw new IOException("Не удалось сохранить клип. Проверьте путь, имя и доступ к папке.", ex);
+            }
+            finally
+            {
+                EncoderChoice.EndExport();
+                if (temp != null) try { File.Delete(temp); } catch { }
+            }
+            if (progress != null) progress(100);
+        }
 
+        private bool TryExport(string exe, string args, string temp, double length, Action<int> progress)
+        {
                 var errors = new StringBuilder();
                 using (var p = new Process())
                 {
@@ -122,6 +159,7 @@ namespace ShadowClip
                     }
                     try
                     {
+                        try { p.PriorityClass = ProcessPriorityClass.BelowNormal; } catch { }
                         p.BeginErrorReadLine();
                         int last = 0;
                         bool hasVideo = false;
@@ -147,11 +185,12 @@ namespace ShadowClip
                         {
                             string message = errors.ToString().ToLowerInvariant();
                             if (message.Contains("no space left")) throw new InvalidDataException("Недостаточно места для клипа.");
-                            if (message.Contains("nvenc")) throw new InvalidDataException("Ошибка кодирования NVENC. Проверьте драйвер NVIDIA и параметры исходника.");
-                            throw new InvalidDataException("Не удалось создать клип. Проверьте файл и права на запись.");
+                            if (message.Contains("permission denied")) throw new InvalidDataException("Нет доступа к файлу.");
+                            return false;
                         }
                         if (!hasVideo || !File.Exists(temp) || new FileInfo(temp).Length == 0)
                             throw new InvalidDataException("В выбранном интервале нет кадров.");
+                        return true;
                     }
                     finally
                     {
@@ -160,27 +199,6 @@ namespace ShadowClip
                         try { p.WaitForExit(3000); } catch { }
                     }
                 }
-                lock (gate)
-                {
-                    CheckCancelled();
-                    // Same volume, no replacement, even if a different writer won the race.
-                    File.Move(temp, dst);
-                    committed = true;
-                    temp = null;
-                }
-            }
-            catch (OperationCanceledException) { throw; }
-            catch (InvalidDataException) { CheckCancelled(); throw; }
-            catch (Exception ex)
-            {
-                CheckCancelled();
-                throw new IOException("Не удалось сохранить клип. Проверьте путь, имя и доступ к папке.", ex);
-            }
-            finally
-            {
-                if (temp != null) try { File.Delete(temp); } catch { }
-            }
-            if (progress != null) progress(100);
         }
     }
 }

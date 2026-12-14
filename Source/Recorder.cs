@@ -14,7 +14,10 @@ namespace ShadowClip
 {
     internal sealed class Recorder
     {
-        internal const string Target = @"D:\demo";
+        internal static string Target {get{return Preferences.Folder;}}
+        private volatile string encoderLabel="Авто";
+        public string EncoderLabel {get{return encoderLabel;}}
+        public string LastCompleted {get; private set;}
         [DllImport("winmm.dll")] static extern uint timeBeginPeriod(uint n);
         [DllImport("winmm.dll")] static extern uint timeEndPeriod(uint n);
         [DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
@@ -39,7 +42,7 @@ namespace ShadowClip
         public bool MicActive { get { int m=mode; return running && !stop && (m==1 || m==4 || (m==2 && X)); } }
         public TimeSpan Duration { get { return TimeSpan.FromSeconds(Interlocked.Read(ref frames)/30.0); } }
         public long FileSize { get {return Interlocked.Read(ref bytes);} }
-        public long FreeBytes { get { try {return new DriveInfo("D").AvailableFreeSpace;} catch {return 0;} } }
+        public long FreeBytes { get {return Preferences.Space(Target);} }
         public int Dropped { get {return missed;} }
         public string Status { get {return status;} }
         public string Error { get {return error;} }
@@ -48,10 +51,10 @@ namespace ShadowClip
         {
             if(running) return;
             error=""; status="Подготовка записи…"; stop=false; frames=bytes=0; missed=0; path="";
-            running=true;
+            encoderLabel="Авто";running=true;EncoderChoice.Recording=true;
             var thread=new Thread(Record) {Name="ShadowClip", IsBackground=false};
             thread.SetApartmentState(ApartmentState.MTA);
-            thread.Start();
+            try {thread.Start();}catch {running=false;EncoderChoice.Recording=false;throw;}
         }
         public void Stop() {stop=true;}
         void Publish(byte[] pixels,VideoCapture video)
@@ -68,14 +71,16 @@ namespace ShadowClip
             bool fine=timeBeginPeriod(1)==0;
             try {
                 Directory.CreateDirectory(Target);
-                if(FreeBytes<134217728) throw new IOException("Недостаточно места на диске D.");
+                if(FreeBytes<134217728) throw new IOException("Для записи нужно не менее 128 МБ. Проверьте папку и свободное место.");
                 path=Path.Combine(Target,"ShadowClip_"+DateTime.Now.ToString("yyyy-MM-dd_HH-mm-ss_fff")+".mp4");
                 int h=OutputHeight,w=OutputWidth;
                 var pixels=new byte[w*h*3/2];
                 var pcm=new byte[6400];
-                using(var encoder=new Muxer(path,w,h)) {
+                string codec=EncoderChoice.Select(false,w,h);
+                encoderLabel=EncoderChoice.Label(codec);
+                using(var encoder=new Muxer(path,w,h,codec)) {
                   using(var video=new VideoCapture(h))
-                  using(var audio=new SoundCapture()) {
+                  using(var audio=new SoundCapture(Preferences.Microphone)) {
                     // Finish potentially expensive D3D setup before measuring the recording.
                     int warm=mode;
                     if(warm==3 || warm==4) video.Warmup();
@@ -113,7 +118,7 @@ namespace ShadowClip
                         if(preview && n%5==0) Publish(pixels,video);
                         if(n%15==0) {
                             UpdateBytes();
-                            if(FreeBytes<67108864) { error="Запись остановлена. На диске D осталось менее 64 МБ."; stop=true; }
+                            if(FreeBytes<67108864) { error="Запись остановлена. Осталось менее 64 МБ."; stop=true; }
                         }
                         frames=++n;
                     }
@@ -122,13 +127,14 @@ namespace ShadowClip
                 }
                 UpdateBytes();
                 if(bytes<800) throw new IOException("Не удалось сохранить файл. Проверьте журнал.");
+                LastCompleted=path;
             } catch(Exception ex) {
                 error=ex.Message;
                 Log(ex.ToString());
                 UpdateBytes();
             } finally {
                 if(fine) timeEndPeriod(1);
-                DropPreview(); status=""; running=false;
+                DropPreview(); status=""; EncoderChoice.Recording=false; running=false;
             }
         }
         internal static void Log(string text)
@@ -159,16 +165,16 @@ namespace ShadowClip
         Stream input;
         System.Threading.Timer guard;
         int pulse;
-        public Muxer(string path,int width,int height)
+        public Muxer(string path,int width,int height,string codec)
         {
             string key="ShadowClip-"+Guid.NewGuid().ToString("N");
             try {
                 sound=new NamedPipeServerStream(key,PipeDirection.Out,1,PipeTransmissionMode.Byte,PipeOptions.Asynchronous,4096,65536);
                 string exe=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"ffmpeg.exe");
                 if(!File.Exists(exe)) throw new FileNotFoundException("Поместите ffmpeg.exe рядом с ShadowClip.exe.");
-                string args=@"-hide_banner -loglevel error -nostdin -n -init_hw_device d3d11va=dx:0 -filter_hw_device dx -filter_threads 1 -threads 1 -thread_queue_size 12 -probesize 32 -analyzeduration 0 -f rawvideo -pixel_format nv12 -video_size "+width+"x"+height+" -framerate 30 -i pipe:0 "+
+                string args=@"-hide_banner -loglevel error -nostdin -n"+EncoderChoice.InputArgs(codec)+"-filter_threads 1 -threads 1 -thread_queue_size 12 -probesize 32 -analyzeduration 0 -f rawvideo -pixel_format nv12 -video_size "+width+"x"+height+" -framerate 30 -i pipe:0 "+
                     @"-probesize 32 -analyzeduration 0 -f s16le -ar 48000 -ac 2 -i \\.\pipe\"+key+
-                    " -map 0:v:0 -map 1:a:0 -vf setparams=range=limited:color_primaries=bt709:color_trc=bt709:colorspace=bt709,hwupload -c:v h264_nvenc -preset p5 -tune hq -profile:v high -rc constqp -qp 19 -bf 2 -g 60 -multipass qres -spatial-aq 1 -rc-lookahead 0 -surfaces 8 -delay 4"+
+                    " -map 0:v:0 -map 1:a:0"+EncoderChoice.VideoArgs(codec)+
                     " -c:a aac -b:a 192k -ar 48000 -ac 2 -movflags +hybrid_fragmented+frag_keyframe+negative_cts_offsets -frag_duration 1000000 -flush_packets 1 -f mp4 \""+path+"\"";
                 enc.StartInfo=new ProcessStartInfo(exe,args) {UseShellExecute=false, CreateNoWindow=true, RedirectStandardInput=true,RedirectStandardError=true};
                 enc.ErrorDataReceived+=delegate(object s,DataReceivedEventArgs e){if(e.Data!=null) lock(messages){if(messages.Length<4096) messages.AppendLine(e.Data);}};
@@ -216,7 +222,8 @@ namespace ShadowClip
         {
             try {enc.WaitForExit(250);}catch{}
             lock(messages) Recorder.Log(messages.ToString());
-            return new IOException("Сбой кодирования. Проверьте NVENC и журнал %LocalAppData%\\ShadowClip\\recorder.log.");
+            EncoderChoice.Invalidate();
+            return new IOException("Сбой кодирования. Повторите запись. Журнал в %LocalAppData%\\ShadowClip\\recorder.log.");
         }
         public void Finish()
         {

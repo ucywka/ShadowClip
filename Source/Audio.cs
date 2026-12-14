@@ -1,4 +1,5 @@
 ﻿using System;
+using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Threading;
 
@@ -9,13 +10,32 @@ namespace ShadowClip
     internal sealed class SoundCapture : IDisposable
     {
         private const int Off = 0, Mic = -1, Desktop = -2;
-        private readonly Track sound = new Track();
-        private readonly Track voice = new Track();
+        private readonly Track sound = new Track("");
+        private readonly Track voice;
         private readonly short[] audio = new short[3200], mic = new short[3200];
         private bool speaking;
         public string Status { get; private set; }
 
-        public SoundCapture() { Status = ""; }
+        public SoundCapture(string micName = "")
+        {
+            voice = new Track(micName ?? "");
+            Status = "";
+        }
+
+        internal static string[] Microphones()
+        {
+            var names = new List<string>();
+            IEnumDevices devices = null;
+            try
+            {
+                devices = (IEnumDevices)new MMDevices();
+                ScanMicrophones(devices, null, names);
+            }
+            catch (COMException) { }
+            finally { Release(devices); }
+            names.Sort(StringComparer.CurrentCultureIgnoreCase);
+            return names.ToArray();
+        }
 
         public unsafe void Read(byte[] pcm, int mode, int gamePid, bool xDown)
         {
@@ -54,8 +74,10 @@ namespace ShadowClip
             private volatile int route;
             private volatile bool done;
             private volatile string error = "";
+            private readonly string microphone;
             private Thread worker;
             public string Error { get { return error; } }
+            public Track(string name) { microphone = name; }
 
             public void Select(int id)
             {
@@ -98,7 +120,9 @@ namespace ShadowClip
                         ICapture capture = null;
                         try
                         {
-                            c = id > 0 ? OpenProcess(id) : OpenEndpoint(id == Mic);
+                            // Probe application loopback at runtime. Unsupported systems must
+                            // never substitute the whole output mix for the selected process.
+                            c = id > 0 ? OpenProcess(id) : OpenEndpoint(id == Mic, microphone);
                             var format = new Wave { tag = 1, channels = 2, sampleRate = 48000, bytesPerSecond = 192000, align = 4, bits = 16 };
                             uint flags = 0x80040000u | (id == Mic ? 0u : 0x20000u);
                             c.Initialize(0, flags, 1000000, 0, ref format, IntPtr.Zero);
@@ -147,8 +171,13 @@ namespace ShadowClip
                             {
                                 if (generation == token)
                                 {
-                                    string target = id == Mic ? "GM7" : id == Desktop ? "Системный звук" : "Звук GMod";
-                                    error = target + " недоступен (" + ex.HResult.ToString("X8") + ")";
+                                    string target = id == Mic ? "Микрофон" : "Системный звук";
+                                    if (id > 0)
+                                        error = "Windows не даёт захватить звук GMod отдельно. Звук игры отключён.";
+                                    else if (id == Mic && ex.HResult == unchecked((int)0x80070490))
+                                        error = microphone.Length == 0 ? "Нет микрофона по умолчанию." : "Выбранный микрофон не найден.";
+                                    else
+                                        error = target + " недоступен (" + ex.HResult.ToString("X8") + ")";
                                     count = 0;
                                 }
                             }
@@ -177,14 +206,14 @@ namespace ShadowClip
             if (obj != null && Marshal.IsComObject(obj)) Marshal.ReleaseComObject(obj);
         }
 
-        private static IAudioClient OpenEndpoint(bool microphone)
+        private static IAudioClient OpenEndpoint(bool microphone, string micName)
         {
             var devices = (IEnumDevices)new MMDevices();
             IDevice device = null;
             try
             {
-                if (microphone) device = FindGM7(devices);
-                else devices.GetDefaultAudioEndpoint(0, 1, out device);
+                if (microphone && micName.Length > 0) device = ScanMicrophones(devices, micName, null);
+                else devices.GetDefaultAudioEndpoint(microphone ? 1 : 0, 1, out device);
                 Guid guid = typeof(IAudioClient).GUID;
                 IAudioClient result;
                 device.Activate(ref guid, 23, IntPtr.Zero, out result);
@@ -193,7 +222,7 @@ namespace ShadowClip
             finally { Release(device); Release(devices); }
         }
 
-        private static IDevice FindGM7(IEnumDevices devices)
+        private static IDevice ScanMicrophones(IEnumDevices devices, string micName, List<string> names)
         {
             IDevices inputs;
             devices.EnumAudioEndpoints(1, 1, out inputs);
@@ -204,17 +233,23 @@ namespace ShadowClip
                 var name = new PropertyKey { fmt = new Guid("A45C254E-DF1C-4EFD-8020-67D146A850E0"), id = 14 };
                 for (int i = 0; i < count; ++i)
                 {
-                    IDevice dev;
-                    inputs.Item(i, out dev);
+                    IDevice dev = null;
                     IProps props = null;
                     Variant pv = new Variant();
                     bool matched = false;
                     try
                     {
+                        inputs.Item(i, out dev);
                         dev.OpenPropertyStore(0, out props);
                         props.GetValue(ref name, out pv);
                         string text = pv.kind == 31 ? Marshal.PtrToStringUni(pv.str) : "";
-                        if (!String.IsNullOrEmpty(text) && text.IndexOf("GM7", StringComparison.OrdinalIgnoreCase) >= 0)
+                        if (String.IsNullOrWhiteSpace(text)) continue;
+                        if (names != null)
+                        {
+                            if (!names.Exists(n => String.Equals(n, text, StringComparison.OrdinalIgnoreCase)))
+                                names.Add(text);
+                        }
+                        else if (String.Equals(text, micName, StringComparison.OrdinalIgnoreCase))
                         {
                             matched = true;
                             return dev;
@@ -225,8 +260,9 @@ namespace ShadowClip
                 }
             }
             finally { Release(inputs); }
+            if (names != null) return null;
             // Never replace a disconnected mic with an unselected recording source.
-            throw new COMException("GM7 не найден", unchecked((int)0x80070490));
+            throw new COMException("Микрофон не найден", unchecked((int)0x80070490));
         }
 
         private static unsafe IAudioClient OpenProcess(int pid)

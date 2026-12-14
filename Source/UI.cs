@@ -176,7 +176,9 @@ namespace ShadowClip
         readonly TileButton[] buttons=new TileButton[7];
         readonly bool[] bound=new bool[7];
         readonly ToolStripMenuItem[] items=new ToolStripMenuItem[7];
-        readonly TileButton previewToggle,trim;
+        readonly TileButton previewToggle,trim,devices;
+        TrimWindow editor;
+        string codec="";
         readonly TileButton resolution;
         readonly ContextMenuStrip sizes=new ContextMenuStrip();
         string SizeFile {get{return Path.Combine(Path.GetDirectoryName(file),"resolution.ini");}}
@@ -228,6 +230,8 @@ namespace ShadowClip
             resolution.Click+=delegate {if(!rec.Recording)sizes.Show(resolution,new Point(0,resolution.Height+3));};
             new TileButton("Открыть папку",446,20,136,36,this).Click+=delegate { OpenFolder(); };
             new TileButton("Горячие клавиши",592,20,164,36,this).Click+=delegate { Configure(); };
+            devices=new TileButton("Папка и микрофон",257,179,176,34,this);
+            devices.Click+=delegate {ConfigureDevices();};
             trim=new TileButton("Обрезать клип",443,179,152,34,this){Active=true};
             trim.Click+=delegate { OpenTrim(); };
             previewToggle=new TileButton("Предпросмотр",605,179,151,34,this);
@@ -267,13 +271,19 @@ namespace ShadowClip
                 tray.Visible=true;Bind();SetPreview(preview);RefreshInfo();timer.Start();
             };
             Resize+=delegate {
-                if(WindowState==FormWindowState.Minimized){Hide();rec.PreviewEnabled=false;ClearPicture();}
+                bool minimized=WindowState==FormWindowState.Minimized;
+                rec.PreviewEnabled=preview&&!minimized;
+                if(minimized)ClearPicture();
+                else RefreshInfo();
             };
             FormClosing+=delegate(object sender,FormClosingEventArgs e){
-                if(rec.Recording)
+                if(rec.Recording || (editor!=null && editor.IsExporting))
                 {
-                    e.Cancel=true;exitPending=true;if(!rec.Stopping)rec.Stop();
+                    e.Cancel=true;exitPending=true;
+                    if(rec.Recording&&!rec.Stopping)rec.Stop();
+                    if(editor!=null && editor.IsExporting)Text="Завершение экспорта…   ·   ShadowClip";
                 }
+                else if(editor!=null)editor.Close();
             };
             FormClosed+=delegate { Unbind(); };
             SelectMode(rec.Mode);
@@ -306,7 +316,7 @@ namespace ShadowClip
         }
         void OpenFolder()
         {
-            try { Directory.CreateDirectory(@"D:\demo");Process.Start("explorer.exe",@"D:\demo"); }
+            try { Directory.CreateDirectory(Recorder.Target);Process.Start(new ProcessStartInfo(Recorder.Target){UseShellExecute=true}); }
             catch(Exception e){MessageBox.Show(this,e.Message,"Папка записей");}
         }
         void ClearPicture()
@@ -316,7 +326,7 @@ namespace ShadowClip
         void SetPreview(bool on)
         {
             preview=on;previewToggle.Active=on;previewToggle.Text=on?"Скрыть просмотр":"Предпросмотр";
-            rec.PreviewEnabled=on&&Visible;picture.Visible=on;
+            rec.PreviewEnabled=on&&Visible&&WindowState!=FormWindowState.Minimized;picture.Visible=on;
             ClientSize=new Size(on?1190:W,H);
             Rectangle work=Screen.FromControl(this).WorkingArea;
             if(Right>work.Right)Left=Math.Max(work.Left,work.Right-Width);
@@ -365,12 +375,27 @@ namespace ShadowClip
         }
         void OpenTrim()
         {
-            if(rec.Recording || editing)return;
-            editing=true;Unbind();menu.Enabled=false;
+            if(editing||exitPending)return;
+            if(editor!=null){
+                if(editor.WindowState==FormWindowState.Minimized)editor.WindowState=FormWindowState.Normal;
+                editor.Activate();return;
+            }
             try{
-                using(var dialog=new TrimWindow(rec.FilePath))dialog.ShowDialog(this);
-            }catch(Exception e){MessageBox.Show(this,e.Message,"Обрезка клипа");}
-            finally{menu.Enabled=true;editing=false;Bind();RefreshInfo();}
+                editor=new TrimWindow(rec.LastCompleted,rec,Toggle);
+                editor.FormClosed+=delegate {editor=null;};
+                editor.Show();RefreshInfo();
+            }catch(Exception e){if(editor!=null)editor.Dispose();editor=null;MessageBox.Show(this,e.Message,"Обрезка клипа");}
+        }
+        void ConfigureDevices()
+        {
+            if(rec.Recording||editing||exitPending)return;
+            editing=true;
+            try{
+                using(var dialog=new DevicesDialog()){
+                    if(dialog.ShowDialog(this)==DialogResult.OK && editor!=null)editor.UpdateRecent();
+                }
+            }catch(Exception e){MessageBox.Show(this,e.Message,"Папка и микрофон");}
+            finally{editing=false;RefreshInfo();Invalidate();}
         }
         void Configure()
         {
@@ -395,7 +420,7 @@ namespace ShadowClip
         {
             if(rec.Stopping||exitPending||editing)return;
             try{
-                if(rec.Recording)rec.Stop();else {ClearPicture();rec.Start();}
+                if(rec.Recording)rec.Stop();else {ClearPicture();if(editor!=null)editor.PauseForRecord();rec.Start();}
             }catch(Exception e){MessageBox.Show(this,e.Message,"Запись");}
             RefreshInfo();
         }
@@ -426,9 +451,12 @@ namespace ShadowClip
         void RefreshInfo()
         {
             bool recording=rec.Recording,stopping=rec.Stopping;
-            trim.Enabled=!recording;
+            trim.Enabled=!exitPending;
+            devices.Enabled=!recording&&!exitPending;
             resolution.Enabled=!recording;
-            if(exitPending&&!recording){timer.Stop();Close();return;}
+            if(editor!=null)editor.UpdateRecording(Elapsed());
+            if(exitPending&&!recording&&(editor==null||!editor.IsExporting)){timer.Stop();Close();return;}
+            if(codec!=rec.EncoderLabel){codec=rec.EncoderLabel;Invalidate(new Rectangle(300,12,140,50));}
             timer.Interval=(Visible && recording)?(preview?175:300):500;
             string action=stopping?"Сохранение…":recording?"Остановить запись":"Начать запись";
             buttons[0].Active=recording;buttons[0].Text=items[0].Text=action;buttons[0].Enabled=items[0].Enabled=!stopping;
@@ -442,10 +470,11 @@ namespace ShadowClip
             string issue=!string.IsNullOrEmpty(rec.Error)?rec.Error:!string.IsNullOrEmpty(rec.Status)?rec.Status:warning!=""?warning:saveError;
             string tip=(recording?"Запись  "+Elapsed():"ShadowClip")+"   ·   "+Titles[rec.Mode];
             if(tray.Text!=tip)tray.Text=tip;
-            if(!Visible)return;
+            if(!Visible||WindowState==FormWindowState.Minimized)return;
+            if(issue=="")issue=Preferences.Warning;
             string path=rec.FilePath;
             string message=!string.IsNullOrEmpty(issue)?issue:!recording&&!string.IsNullOrEmpty(path)?"Сохранено в "+path:
-                recording?"Режим можно сменить во время записи. Видео сохранится в одном файле.":@"Папка записей   D:\demo";
+                recording?"Режим можно сменить во время записи. Видео сохранится в одном файле.":"Папка записей   "+Recorder.Target;
             if(notice.Text!=message){notice.Text=message;hint.SetToolTip(notice,message.Length>90?message:"");}
             notice.ForeColor=string.IsNullOrEmpty(issue)?Theme.Gray:Theme.Red;
             if(preview&&recording)
@@ -463,7 +492,7 @@ namespace ShadowClip
             {
                 Theme.DrawIcon(g,0,24,26,Theme.Violet);
                 Theme.Text(g,"ShadowClip",Theme.Logo,Theme.White,60,17,145,40);
-                Theme.Text(g,"30 FPS   /   NVENC",Theme.Body,Theme.Gray,305,18,139,40);
+                Theme.Text(g,"30 FPS  /  "+rec.EncoderLabel,Theme.Small,Theme.Gray,305,18,139,40);
             }
             if(e.ClipRectangle.IntersectsWith(new Rectangle(20,72,740,96)))
             {
@@ -480,7 +509,7 @@ namespace ShadowClip
                     Theme.Text(g,values[i],Theme.Title,i==2&&rec.Dropped>0?Theme.Red:Theme.White,214+i*110,112,107,36);
                 }
                 Color mic=active&&rec.MicActive?Theme.Mint:Theme.Gray;
-                Theme.Text(g,"GM7",Theme.Small,Theme.Gray,554,87,160,24);
+                Theme.Text(g,Preferences.Microphone==""?"Микрофон Windows":Preferences.Microphone,Theme.Small,Theme.Gray,554,87,180,24);
                 using(Brush b=new SolidBrush(mic))g.FillEllipse(b,554,126,8,8);
                 Theme.Text(g,Mic(),Theme.Body,mic,570,112,180,36);
             }
