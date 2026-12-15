@@ -37,15 +37,15 @@ namespace ShadowClip
             return names.ToArray();
         }
 
-        public unsafe void Read(byte[] pcm, int mode, int gamePid, bool xDown)
+        public unsafe void Read(byte[] pcm, int mode, int gamePid, bool voiceHeld)
         {
             if (pcm == null || pcm.Length != 6400) throw new ArgumentException("Ожидается 1600 стереосэмплов");
             bool system = mode == 1 || mode == 4;
             bool game = mode == 2;
-            bool speak = system || (game && xDown);
+            bool speak = system || (game && voiceHeld);
             sound.Select(system ? Desktop : (game && gamePid > 0 ? gamePid : Off));
             voice.Select(system || game ? Mic : Off);
-            // Empty the mic queue when X is pressed or released. No pre-roll before X.
+            // Discard queued voice samples at both edges of the push-to-talk key.
             sound.Pull(audio, true);
             voice.Pull(mic, speak && speaking);
             speaking = speak;

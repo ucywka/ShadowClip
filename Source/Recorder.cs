@@ -11,7 +11,7 @@ using System.Text;
 using System.Windows.Forms;
 
 [assembly: System.Reflection.AssemblyProduct("ShadowClip")]
-[assembly: System.Reflection.AssemblyFileVersion("1.1.1.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.2.0.0")]
 
 namespace ShadowClip
 {
@@ -24,14 +24,22 @@ namespace ShadowClip
         [DllImport("winmm.dll")] static extern uint timeBeginPeriod(uint n);
         [DllImport("winmm.dll")] static extern uint timeEndPeriod(uint n);
         [DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
-        internal static bool X { get { return GetAsyncKeyState(0x58)<0; } }
-        private volatile int mode=1, missed;
-        private int height=720;
-        public int OutputHeight {
-            get {return height;}
-            set {if(!running && (value==720||value==900||value==1080))height=value;}
+        private volatile int voiceKey=(int)PushToTalk.Default;
+        internal Keys VoiceKey {
+            get {return (Keys)voiceKey;}
+            set {if(PushToTalk.IsValid(value))voiceKey=(int)value;}
         }
-        public int OutputWidth {get{return height*16/9;}}
+        private bool VoiceHeld {get{return GetAsyncKeyState(voiceKey)<0;}}
+        private volatile int mode=1, missed;
+        private VideoFormat format=VideoFormat.All[0];
+        private bool cropToFill;
+        internal VideoFormat Format {
+            get {return format;}
+            set {if(!running&&value!=null)format=value;}
+        }
+        internal bool CropToFill {get{return cropToFill;}set{if(!running)cropToFill=value;}}
+        public int OutputHeight {get{return format.Height;}}
+        public int OutputWidth {get{return format.Width;}}
         private volatile bool running, stop, preview;
         private volatile string status="", error="", path="";
         private long bytes, frames;
@@ -42,7 +50,7 @@ namespace ShadowClip
         void DropPreview() { var b=TakePreview(); if(b!=null)b.Dispose(); }
         public bool Recording { get {return running;} }
         public bool Stopping { get {return stop && running;} }
-        public bool MicActive { get { int m=mode; return running && !stop && (m==1 || m==4 || (m==2 && X)); } }
+        public bool MicActive { get { int m=mode; return running && !stop && (m==1 || m==4 || (m==2 && VoiceHeld)); } }
         public TimeSpan Duration { get { return TimeSpan.FromSeconds(Interlocked.Read(ref frames)/30.0); } }
         public long FileSize { get {return Interlocked.Read(ref bytes);} }
         public long FreeBytes { get {return Preferences.Space(Target);} }
@@ -62,10 +70,10 @@ namespace ShadowClip
         public void Stop() {stop=true;}
         void Publish(byte[] pixels,VideoCapture video)
         {
-            var b=new Bitmap(320,180,PixelFormat.Format32bppRgb);
-            var data=b.LockBits(new Rectangle(0,0,320,180), ImageLockMode.WriteOnly,b.PixelFormat);
-            video.Thumbnail(pixels,data.Scan0,data.Stride);
-            b.UnlockBits(data);
+            var b=new Bitmap(320,format.PreviewHeight,PixelFormat.Format32bppRgb);
+            var data=b.LockBits(new Rectangle(0,0,b.Width,b.Height), ImageLockMode.WriteOnly,b.PixelFormat);
+            try { video.Thumbnail(pixels,data.Scan0,data.Stride); }
+            finally { b.UnlockBits(data); }
             var old=Interlocked.Exchange(ref thumb,b); if(old!=null)old.Dispose();
         }
         private void UpdateBytes() {try { bytes=new FileInfo(path).Length; } catch(IOException){} }
@@ -82,7 +90,7 @@ namespace ShadowClip
                 string codec=EncoderChoice.Select(false,w,h);
                 encoderLabel=EncoderChoice.Label(codec);
                 using(var encoder=new Muxer(path,w,h,codec)) {
-                  using(var video=new VideoCapture(h))
+                  using(var video=new VideoCapture(format,cropToFill))
                   using(var audio=new SoundCapture(Preferences.Microphone)) {
                     // Finish potentially expensive D3D setup before measuring the recording.
                     int warm=mode;
@@ -113,10 +121,12 @@ namespace ShadowClip
                             video.Read(pixels,m);
                             prev=m;
                         }
-                        audio.Read(pcm,m,video.GamePid,m==2 && X);
+                        audio.Read(pcm,m,video.GamePid,m==2 && VoiceHeld);
                         // A change during a blocking acquisition must never leak the old mode.
                         if(mode!=m) { video.SetBlack(pixels); Array.Clear(pcm,0,pcm.Length); prev=0; }
                         status=String.IsNullOrEmpty(video.Status)?audio.Status:video.Status;
+                        if(video.SoftwareDevice && String.IsNullOrEmpty(status) && m!=3 && m!=4)
+                            status="Windows обрабатывает кадры на процессоре (WARP). При пропусках снизьте разрешение.";
                         encoder.Write(pixels,pcm);
                         if(preview && n%5==0) Publish(pixels,video);
                         if(n%15==0) {

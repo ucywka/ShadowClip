@@ -7,7 +7,10 @@ class Trial {
  public static void Main(string[] args) {
     var r=new Recorder();
     r.Mode=args[0][0]-48;
-    if(args.Length>3)r.OutputHeight=int.Parse(args[3]);
+    if(args.Length>3){
+       int height=int.Parse(args[3]);
+       r.Format=VideoFormat.Find(args.Length>4?int.Parse(args[4]):height*16/9,height);
+    }
     r.PreviewEnabled=args.Length>2;
     var dt=int.Parse(args[1]);
     r.Start();

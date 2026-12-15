@@ -21,8 +21,16 @@ if ($Tests) {
     if ($LASTEXITCODE) {throw 'Perf compilation failed'}
     & $compiler @flags /target:winexe /out:bin/ClipFixture.exe (Resolve-Path tests/ClipFixture.cs).Path
     if ($LASTEXITCODE) {throw 'Fixture compilation failed'}
-    & $compiler @flags /define:CAPTURE_FIXTURE /out:bin/Restart.exe (Resolve-Path tests/Restart.cs).Path (Resolve-Path Video.cs).Path
+    & $compiler @flags /define:TEST_PORTABLE /main:ShadowClip.FormatTest /out:bin/FormatTest.exe (Resolve-Path tests/FormatTest.cs).Path $source
+    if ($LASTEXITCODE) {throw 'Format test compilation failed'}
+    $video = @((Resolve-Path Video.cs).Path,(Resolve-Path VideoFormat.cs).Path)
+    & $compiler @flags /define:CAPTURE_FIXTURE /out:bin/Restart.exe (Resolve-Path tests/Restart.cs).Path $video
     if ($LASTEXITCODE) {throw 'Restart test compilation failed'}
+    New-Item -ItemType Directory -Force bin/legacy | Out-Null
+    & $compiler @flags /target:winexe /out:bin/legacy/ClipFixture.exe (Resolve-Path tests/LegacyFixture.cs).Path
+    if ($LASTEXITCODE) {throw 'Direct3D fixture compilation failed'}
+    & $compiler @flags /define:CAPTURE_FIXTURE /out:bin/legacy/LegacyTest.exe (Resolve-Path tests/LegacyTest.cs).Path $video
+    if ($LASTEXITCODE) {throw 'Direct3D capture test compilation failed'}
 }
 if (Test-Path -LiteralPath '..\ffmpeg.exe') {
     Copy-Item -LiteralPath '..\ffmpeg.exe' -Destination 'bin\ffmpeg.exe'

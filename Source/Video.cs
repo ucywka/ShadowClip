@@ -12,7 +12,10 @@ namespace ShadowClip
         public int GamePid { get; private set; }
         public string Status { get; private set; }
         const int Bgra = 87;
-        readonly int W, H, Bytes;
+        readonly int W, H, Bytes, previewHeight;
+        readonly bool cropToFill;
+        internal bool SoftwareDevice {get; private set;}
+        internal int FeatureLevel {get; private set;}
         static readonly P Z = P.Zero;
 
         [DllImport("combase.dll")] static extern int RoInitialize(int apartment);
@@ -21,7 +24,7 @@ namespace ShadowClip
         static extern int WindowsCreateString(string name, int length, out P value);
         [DllImport("combase.dll")] static extern int WindowsDeleteString(P value);
         [DllImport("combase.dll")] static extern int RoGetActivationFactory(P value, ref Guid iid, out P result);
-        [DllImport("d3d11.dll")] static extern int D3D11CreateDevice(P adapter, int type, P software, int flags, P levels, int count, int sdk, out P dev, out int feature, out P ctx);
+        [DllImport("d3d11.dll")] static extern int D3D11CreateDevice(P adapter, int type, P software, int flags, [In] int[] levels, int count, int sdk, out P dev, out int feature, out P ctx);
         [DllImport("d3d11.dll")] static extern int CreateDirect3D11DeviceFromDXGIDevice(P native, out P winrt);
         [DllImport("d3dcompiler_47.dll", CharSet=CharSet.Ansi, ExactSpelling=true)]
         static extern int D3DCompile(string code, P len, string src, P macros, P include, string entry, string profile, int flags, int flags2, out P blob, out P errors);
@@ -117,11 +120,10 @@ namespace ShadowClip
         Stopwatch clock=Stopwatch.StartNew();
         long nextTry,lastFrame;
 
-        public VideoCapture(int height=720) {
-            if(height!=720 && height!=900 && height!=1080)
-                throw new ArgumentOutOfRangeException("height","Поддерживаются режимы 720p, 900p и 1080p.");
-            H=height;
-            W=height*16/9;
+        public VideoCapture(int height=720):this(VideoFormat.Find(height*16/9,height),false) {}
+        public VideoCapture(VideoFormat format,bool crop) {
+            H=format.Height; W=format.Width;
+            previewHeight=format.PreviewHeight; cropToFill=crop;
             Bytes=W*H*3/2;
             Check(RoInitialize(1));
             initialized=true;
@@ -150,7 +152,7 @@ namespace ShadowClip
                 frame.GetDimensions(w,h);
                 float2 extent = float2(w,h);
                 float2 target = float2(OUTPUT_WIDTH,OUTPUT_HEIGHT);
-                float2 region = extent * min(target.x/w, target.y/h);
+                float2 region = extent * SCALE_TO_FIT(target.x/w, target.y/h);
                 float2 pos = v.pos.xy;
                 bool chroma = pos.y>=target.y;
                 bool blue = (uint(pos.x)&1)==0;
@@ -166,7 +168,8 @@ namespace ShadowClip
         P Shader(string name,string profile,int slot) {
             P code=Z,errors=Z,shader;
             try {
-                string text=ShaderCode.Replace("OUTPUT_WIDTH",W.ToString(System.Globalization.CultureInfo.InvariantCulture))
+                string text=ShaderCode.Replace("SCALE_TO_FIT",cropToFill?"max":"min")
+                                      .Replace("OUTPUT_WIDTH",W.ToString(System.Globalization.CultureInfo.InvariantCulture))
                                       .Replace("OUTPUT_HEIGHT",H.ToString(System.Globalization.CultureInfo.InvariantCulture));
                 Check(D3DCompile(text,(P)text.Length,null,Z,Z,name,profile,0,0,out code,out errors));
                 Check(Fn<CreateShader>(dev,slot)(dev,Fn<BlobData>(code,3)(code),Fn<BlobData>(code,4)(code),Z,out shader));
@@ -180,8 +183,17 @@ namespace ShadowClip
         }
         void Prepare() {
             if(dev!=Z) return;
+            // WGC supplies the same textures for D3D9, D3D10 and newer games.
+            // This device only converts frames. Use SM 4.0 on FL 10.x adapters,
+            // then WARP if the adapter cannot run the conversion shaders.
             int feature;
-            Check(D3D11CreateDevice(Z,1,Z,0x20,Z,0,7,out dev,out feature,out ctx));
+            int[] levels={0xb000,0xa100,0xa000};
+            SoftwareDevice=D3D11CreateDevice(Z,1,Z,0x20,levels,levels.Length,7,out dev,out feature,out ctx)<0;
+            if(SoftwareDevice) {
+                Release(ref ctx);Release(ref dev);
+                Check(D3D11CreateDevice(Z,5,Z,0x20,levels,levels.Length,7,out dev,out feature,out ctx));
+            }
+            FeatureLevel=feature;
             P mt=Query(ctx,"9b7e4e00-342c-4106-a19f-4f2704f689f0"); // ID3D11Multithread
             try { Fn<Protect>(mt,5)(mt,1); } finally { Release(ref mt); }
             P dxgi=Query(dev,"54ec77fa-1377-44e6-8c32-88fd5f44c84c");
@@ -193,8 +205,8 @@ namespace ShadowClip
             canvas=MakeTexture(W,H*3/2,32);
             Check(Fn<CreateView>(dev,9)(dev,canvas,Z,out target));
             Fn<SetTargets>(ctx,33)(ctx,1,ref target,Z);
-            vs=Shader("vertex","vs_5_0",12);
-            ps=Shader("pixel","ps_5_0",15);
+            vs=Shader("vertex",feature>=0xb000?"vs_5_0":"vs_4_0",12);
+            ps=Shader("pixel",feature>=0xb000?"ps_5_0":"ps_4_0",15);
             Sampler sd=new Sampler { filter=0x15, u=3,v=3,w=3,anisotropy=1,comparison=1,max=1 };
             Check(Fn<CreateSampler>(dev,23)(dev,ref sd,out sampler));
             Fn<SetShader>(ctx,11)(ctx,vs,Z,0);
@@ -315,15 +327,14 @@ namespace ShadowClip
         static int Clamp(int x) { return x<0 ? 0 : (x>255 ? 255 : x); }
         public unsafe void Thumbnail(byte[] pixels,P destination,int stride) {
             if(pixels==null || pixels.Length<Bytes || destination==Z || Math.Abs(stride)<320*4)
-                throw new ArgumentException("Ожидается буфер предпросмотра 320 × 180");
-            int step=H/180;
+                throw new ArgumentException("Ожидается буфер предпросмотра 320 × "+previewHeight);
             fixed(byte* src=pixels) {
-                for(int y=0;y<180;y++) {
+                for(int y=0;y<previewHeight;y++) {
                     int* dst=(int*)((byte*)destination+y*stride);
-                    int sy=y*step+step/2;
+                    int sy=(2*y+1)*H/(2*previewHeight);
                     int yRow=sy*W, uvRow=W*H+(sy/2)*W;
                     for(int x=0;x<320;x++) {
-                        int sx=x*step+step/2;
+                        int sx=(2*x+1)*W/640;
                         int i=yRow+sx;
                         int c=uvRow+(sx & ~1);
                         int lum=298*(src[i]-16)+128,u=src[c]-128,v=src[c+1]-128;

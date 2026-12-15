@@ -12,6 +12,7 @@ namespace ShadowClip
 #else
         static readonly string root=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"ShadowClip");
 #endif
+        internal static string SettingsDirectory {get{return root;}}
         static readonly string file=Path.Combine(root,"devices.ini");
         static string directory=DefaultFolder();
         internal static string Folder {get{return directory;}}
@@ -76,7 +77,7 @@ namespace ShadowClip
 
     internal sealed class DevicesDialog:Form
     {
-        public DevicesDialog(){
+        public DevicesDialog(Keys voiceKey){
             Theme.Dark(this);ShowIcon=false;MinimizeBox=false;StartPosition=FormStartPosition.CenterParent;
             Text="Папка и микрофон";ClientSize=new Size(530,329);
             Controls.Add(new Label{Text="Куда сохранять записи",Font=Theme.Title,Bounds=new Rectangle(23,21,455,28)});
@@ -97,7 +98,7 @@ namespace ShadowClip
             try {foreach(var name in SoundCapture.Microphones())mic.Items.Add(name);} catch{}
             if(selected!=""&&!mic.Items.Contains(selected))mic.Items.Add(selected);
             mic.SelectedIndex=selected==""?0:mic.Items.IndexOf(selected);
-            Controls.Add(new Label{Text="В режиме GMod голос записывается только при удержании X (Ч).",ForeColor=Theme.Gray,Font=Theme.Small,Bounds=new Rectangle(23,213,483,40)});
+            Controls.Add(new Label{Text="Для голоса в GMod удерживайте "+PushToTalk.Name(voiceKey)+".\nИзменить кнопку можно в разделе «Горячие клавиши».",ForeColor=Theme.Gray,Font=Theme.Small,Bounds=new Rectangle(23,213,483,44)});
             var cancel=new TileButton("Отмена",234,266,120,40,this){DialogResult=DialogResult.Cancel};
             CancelButton=cancel;
             var save=new TileButton("Сохранить",364,266,142,40,this){Scene=-2};AcceptButton=save;
