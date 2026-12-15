@@ -11,7 +11,7 @@ using System.Text;
 using System.Windows.Forms;
 
 [assembly: System.Reflection.AssemblyProduct("ShadowClip")]
-[assembly: System.Reflection.AssemblyFileVersion("1.2.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.3.0.0")]
 
 namespace ShadowClip
 {
@@ -21,6 +21,16 @@ namespace ShadowClip
         private volatile string encoderLabel="Авто";
         public string EncoderLabel {get{return encoderLabel;}}
         public string LastCompleted {get; private set;}
+        private volatile WindowTarget windowSource=WindowTarget.Default,connected;
+        public WindowTarget WindowSource {
+            get {return windowSource;}
+            set {
+                if(value==null)throw new ArgumentNullException("value");
+                windowSource=value;connected=null;
+                if(mode==2||mode==6)DropPreview();
+            }
+        }
+        public WindowTarget ConnectedWindow {get{return connected;}}
         [DllImport("winmm.dll")] static extern uint timeBeginPeriod(uint n);
         [DllImport("winmm.dll")] static extern uint timeEndPeriod(uint n);
         [DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
@@ -62,7 +72,7 @@ namespace ShadowClip
         {
             if(running) return;
             error=""; status="Подготовка записи…"; stop=false; frames=bytes=0; missed=0; path="";
-            encoderLabel="Авто";running=true;EncoderChoice.Recording=true;
+            encoderLabel="Авто";connected=null;running=true;EncoderChoice.Recording=true;
             var thread=new Thread(Record) {Name="ShadowClip", IsBackground=false};
             thread.SetApartmentState(ApartmentState.MTA);
             try {thread.Start();}catch {running=false;EncoderChoice.Recording=false;throw;}
@@ -97,7 +107,7 @@ namespace ShadowClip
                     if(warm==3 || warm==4) video.Warmup();
                     else {
                         for(int i=0;i<20 && !stop;i++) {
-                            bool ok=video.Read(pixels,warm);
+                            bool ok=video.Read(pixels,warm,windowSource);
                             audio.Read(pcm,warm,video.GamePid,false);
                             if(ok || mode!=warm || video.GamePid==0 && (warm==2 || warm==6)) break;
                             Thread.Sleep(10);
@@ -106,6 +116,7 @@ namespace ShadowClip
                     var clock=Stopwatch.StartNew();
                     long n=0;
                     int prev=0;
+                    WindowTarget previousWindow=null;
                     while(!stop || n==0) {
                         // One clock and one fixed packet pair for every 1/30 s.
                         // A late tick duplicates the last image instead of shortening the file.
@@ -115,20 +126,26 @@ namespace ShadowClip
                         long due=now*30/Stopwatch.Frequency;
                         if(due-n>150) throw new IOException("Задержка записи более 5 секунд. Проверьте нагрузку и диск.");
                         int m=mode;
+                        bool windowMode=m==2||m==6;
+                        WindowTarget target=windowSource;
                         bool late=due>n;
                         if(late) missed++;
-                        if(!late || prev!=m) {
-                            video.Read(pixels,m);
-                            prev=m;
+                        if(!late || prev!=m || (windowMode && (previousWindow!=target ||
+                           (video.CurrentWindow!=null && !video.CurrentWindow.IsCurrent())))) {
+                            video.Read(pixels,m,target);
+                            prev=m;previousWindow=target;
                         }
+                        connected=video.CurrentWindow;
                         audio.Read(pcm,m,video.GamePid,m==2 && VoiceHeld);
                         // A change during a blocking acquisition must never leak the old mode.
-                        if(mode!=m) { video.SetBlack(pixels); Array.Clear(pcm,0,pcm.Length); prev=0; }
+                        if(mode!=m || (windowMode && windowSource!=target)) {
+                            video.SetBlack(pixels);Array.Clear(pcm,0,pcm.Length);prev=0;connected=null;
+                        }
                         status=String.IsNullOrEmpty(video.Status)?audio.Status:video.Status;
                         if(video.SoftwareDevice && String.IsNullOrEmpty(status) && m!=3 && m!=4)
                             status="Windows обрабатывает кадры на процессоре (WARP). При пропусках снизьте разрешение.";
                         encoder.Write(pixels,pcm);
-                        if(preview && n%5==0) Publish(pixels,video);
+                        if(preview && n%5==0 && mode==m && (!windowMode||windowSource==target)) Publish(pixels,video);
                         if(n%15==0) {
                             UpdateBytes();
                             if(FreeBytes<67108864) { error="Запись остановлена. Осталось менее 64 МБ."; stop=true; }
@@ -147,7 +164,7 @@ namespace ShadowClip
                 UpdateBytes();
             } finally {
                 if(fine) timeEndPeriod(1);
-                DropPreview(); status=""; EncoderChoice.Recording=false; running=false;
+                DropPreview(); connected=null;status=""; EncoderChoice.Recording=false; running=false;
             }
         }
         internal static void Log(string text)

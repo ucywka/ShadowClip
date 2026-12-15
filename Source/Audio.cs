@@ -173,7 +173,7 @@ namespace ShadowClip
                                 {
                                     string target = id == Mic ? "Микрофон" : "Системный звук";
                                     if (id > 0)
-                                        error = "Windows не даёт захватить звук GMod отдельно. Звук игры отключён.";
+                                        error = "Не удалось изолировать звук приложения. Его звук отключён.";
                                     else if (id == Mic && ex.HResult == unchecked((int)0x80070490))
                                         error = microphone.Length == 0 ? "Нет микрофона по умолчанию." : "Выбранный микрофон не найден.";
                                     else

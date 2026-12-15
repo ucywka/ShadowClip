@@ -98,7 +98,7 @@ namespace ShadowClip
             try {foreach(var name in SoundCapture.Microphones())mic.Items.Add(name);} catch{}
             if(selected!=""&&!mic.Items.Contains(selected))mic.Items.Add(selected);
             mic.SelectedIndex=selected==""?0:mic.Items.IndexOf(selected);
-            Controls.Add(new Label{Text="Для голоса в GMod удерживайте "+PushToTalk.Name(voiceKey)+".\nИзменить кнопку можно в разделе «Горячие клавиши».",ForeColor=Theme.Gray,Font=Theme.Small,Bounds=new Rectangle(23,213,483,44)});
+            Controls.Add(new Label{Text="В режиме «Окно игры» удерживайте "+PushToTalk.Name(voiceKey)+" для записи голоса.\nИзменить кнопку можно в разделе «Горячие клавиши».",ForeColor=Theme.Gray,Font=Theme.Small,Bounds=new Rectangle(23,213,483,44)});
             var cancel=new TileButton("Отмена",234,266,120,40,this){DialogResult=DialogResult.Cancel};
             CancelButton=cancel;
             var save=new TileButton("Сохранить",364,266,142,40,this){Scene=-2};AcceptButton=save;

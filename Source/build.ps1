@@ -23,7 +23,11 @@ if ($Tests) {
     if ($LASTEXITCODE) {throw 'Fixture compilation failed'}
     & $compiler @flags /define:TEST_PORTABLE /main:ShadowClip.FormatTest /out:bin/FormatTest.exe (Resolve-Path tests/FormatTest.cs).Path $source
     if ($LASTEXITCODE) {throw 'Format test compilation failed'}
-    $video = @((Resolve-Path Video.cs).Path,(Resolve-Path VideoFormat.cs).Path)
+    $video = @((Resolve-Path Video.cs).Path,(Resolve-Path VideoFormat.cs).Path,(Resolve-Path WindowTarget.cs).Path)
+    & $compiler @flags /target:winexe /out:bin/WindowFixture.exe (Resolve-Path tests/WindowFixture.cs).Path
+    if ($LASTEXITCODE) {throw 'Window fixture compilation failed'}
+    & $compiler @flags /define:TEST_PORTABLE /main:WindowTest /out:bin/WindowTest.exe (Resolve-Path tests/WindowTest.cs).Path $video
+    if ($LASTEXITCODE) {throw 'Window selection test compilation failed'}
     & $compiler @flags /define:CAPTURE_FIXTURE /out:bin/Restart.exe (Resolve-Path tests/Restart.cs).Path $video
     if ($LASTEXITCODE) {throw 'Restart test compilation failed'}
     New-Item -ItemType Directory -Force bin/legacy | Out-Null

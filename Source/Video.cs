@@ -5,8 +5,8 @@ using P = System.IntPtr;
 
 namespace ShadowClip
 {
-    // One instance per MTA recording thread. Capture uses the actual game HWND,
-    // never a screen rectangle, even if the game is occluded or unavailable.
+    // Each recording has its own WGC sessions. A window is always captured by
+    // HWND, never by sampling the corresponding rectangle of the desktop.
     internal sealed class VideoCapture : IDisposable
     {
         public int GamePid { get; private set; }
@@ -29,9 +29,6 @@ namespace ShadowClip
         [DllImport("d3dcompiler_47.dll", CharSet=CharSet.Ansi, ExactSpelling=true)]
         static extern int D3DCompile(string code, P len, string src, P macros, P include, string entry, string profile, int flags, int flags2, out P blob, out P errors);
         [DllImport("user32.dll")] static extern P MonitorFromPoint(long xy, uint flags);
-        [DllImport("user32.dll")] static extern int GetWindowThreadProcessId(P hwnd, out int pid);
-        [DllImport("user32.dll")] static extern bool IsIconic(P hwnd);
-        [DllImport("user32.dll")] static extern bool IsWindowVisible(P hwnd);
         [DllImport("msvcrt.dll",CallingConvention=CallingConvention.Cdecl)]
         static extern unsafe P memset(byte* dest,int value,P count);
 
@@ -116,6 +113,8 @@ namespace ShadowClip
         P vs,ps,sampler,canvas,staging,target,source,sourceView;
         bool initialized,disposed,started;
         int sourceType;
+        WindowTarget requested,matched;
+        internal WindowTarget CurrentWindow {get{return GamePid>0?matched:null;}}
         byte[] previous;
         Stopwatch clock=Stopwatch.StartNew();
         long nextTry,lastFrame;
@@ -224,24 +223,15 @@ namespace ShadowClip
             Viewport vp=new Viewport {w=W,h=H*3/2,max=1};
             Fn<SetViewport>(ctx,44)(ctx,1,ref vp);
         }
-        P FindGame() {
-#if CAPTURE_FIXTURE
-            Process[] processes=Process.GetProcessesByName("ClipFixture");
-#else
-            Process[] processes=Process.GetProcessesByName("gmod");
-#endif
-            try {
-                foreach(Process process in processes) {
-                    try {
-                        P hwnd=process.MainWindowHandle;
-                        int pid;
-                        if(hwnd!=Z && GetWindowThreadProcessId(hwnd,out pid)!=0 && pid==process.Id) {
-                            GamePid=pid; return hwnd;
-                        }
-                    } catch(InvalidOperationException) { }
-                }
-            } finally { foreach(Process p in processes)p.Dispose(); }
-            return Z;
+        P ResolveWindow() {
+            if(matched==null)return Z;
+            if(!matched.IsCurrent()){
+                var next=matched.Reconnect();
+                if(next==null||!next.IsCurrent())return Z;
+                matched=next;
+            }
+            GamePid=matched.Pid;
+            return matched.Handle;
         }
         // Request the optional Windows permission once per recording. A pending
         // consent dialog must never block the frame loop or switching sources.
@@ -365,11 +355,8 @@ namespace ShadowClip
                     frame=next;
                 }
                 if(frame==Z) {
-                    // A desktop may be completely static; only time out a cached game frame.
-                    if(sourceType==2 && clock.ElapsedMilliseconds-lastFrame>3000) {
-                        End();
-                        return Black(pixels,"Переподключение к Garry’s Mod");
-                    }
+                    // A static window may produce no new frames. Read() validates
+                    // the target before allowing a cached frame to be reused.
                     if(previous!=null) {
                         if(previous!=pixels) Buffer.BlockCopy(previous,0,pixels,0,Bytes);
                         return true;
@@ -392,26 +379,39 @@ namespace ShadowClip
         }
 
         public bool Read(byte[] pixels,int mode) {
+            return Read(pixels,mode,WindowTarget.Default);
+        }
+        public bool Read(byte[] pixels,int mode,WindowTarget selected) {
             if(disposed) throw new ObjectDisposedException("VideoCapture");
             if(pixels==null || pixels.Length<Bytes) throw new ArgumentException("Ожидается буфер "+W+" × "+H+" NV12");
             int type=(mode==1 || mode==5) ? 1 : (mode==2 || mode==6) ? 2 : 0;
             try {
-                if(sourceType!=type) { End(); sourceType=type; nextTry=0; Status=""; }
+                bool changed=type==2 && !Object.ReferenceEquals(requested,selected);
+                if(sourceType!=type||changed) { End(); sourceType=type; nextTry=0; Status=""; }
+                if(changed)requested=matched=selected;
                 if(type==0) return Black(pixels,"");
-                if(type==2 && handle!=Z) {
-                    int pid;
-                    if(GetWindowThreadProcessId(handle,out pid)==0 || pid!=GamePid || !IsWindowVisible(handle)) End();
-                }
+                if(type==2 && handle!=Z && !matched.IsCurrent())End();
                 if(handle==Z) {
                     if(clock.ElapsedMilliseconds<nextTry) return Black(pixels,Status);
-                    handle=type==1 ? MonitorFromPoint(0,1) : FindGame();
+                    handle=type==1 ? MonitorFromPoint(0,1) : ResolveWindow();
                     if(handle==Z) {
-                        nextTry=clock.ElapsedMilliseconds+600;
-                        return Black(pixels,type==2 ? "Ожидание Garry’s Mod" : "Нет основного монитора");
+                        nextTry=clock.ElapsedMilliseconds+850;
+                        return Black(pixels,type==2 ? "Окно не найдено. Откройте его или выберите другое." : "Нет основного монитора");
                     }
                 }
-                if(type==2 && IsIconic(handle)) return Black(pixels,"Garry’s Mod свёрнут");
-                if(!started) Begin(handle);
+                if(type==2 && matched.IsMinimized) {
+                    if(started) {
+                        Close(ref session);Close(ref pool);Release(ref item);
+                        started=false;BorderRequired=null;
+                    }
+                    return Black(pixels,"Выбранное окно свёрнуто");
+                }
+                if(!started) {
+                    Begin(handle);
+                    if(type==2&&!matched.IsCurrent()){
+                        End();return Black(pixels,"Окно закрыто. Выберите другое.");
+                    }
+                }
                 return Grab(pixels);
             } catch(Exception e) {
                 Reset();

@@ -169,7 +169,7 @@ namespace ShadowClip
 
     internal sealed class MainWindow : Form
     {
-        internal static readonly string[] Titles={"Запись и остановка","Основной экран","GMod","Чёрный экран","Только звук","Только экран","Только Garry’s Mod"};
+        internal static readonly string[] Titles={"Запись и остановка","Основной экран","Окно игры","Чёрный экран","Только звук","Только экран","Только окно"};
         static readonly string[] Descriptions={"","Системный звук и микрофон","","Без изображения и звука",
             "Системный звук и микрофон","Без звука и микрофона","Без звука и микрофона"};
         const int W=780,H=608;
@@ -177,7 +177,10 @@ namespace ShadowClip
         readonly TileButton[] buttons=new TileButton[7];
         readonly bool[] bound=new bool[7];
         readonly ToolStripMenuItem[] items=new ToolStripMenuItem[7];
-        readonly TileButton previewToggle,trim,devices,openFolder,hotkeys;
+        readonly TileButton previewToggle,trim,devices,openFolder,hotkeys,chooseWindow;
+        readonly string windowFile=Path.Combine(Preferences.SettingsDirectory,"window.ini");
+        readonly ToolStripMenuItem chooseFromTray=new ToolStripMenuItem("Выбрать окно…");
+        bool WindowMode {get{return rec.Mode==2||rec.Mode==6;}}
         int PanelWidth {get{return preview?W:Math.Max(W,ClientSize.Width);}}
         TrimWindow editor;
         string codec="";
@@ -221,6 +224,7 @@ namespace ShadowClip
             Text="ShadowClip";Icon=normal;ClientSize=new Size(W,H);
             MinimumSize=SizeFromClientSize(ClientSize);
             LoadOptions();
+            rec.WindowSource=ShadowClip.WindowTarget.Load(windowFile);
             try {
                 bool crop;
                 rec.Format=VideoFormat.Load(SizeFile,out crop);
@@ -260,11 +264,18 @@ namespace ShadowClip
                 int n=i;
                 buttons[i]=new TileButton(Titles[i],24+((i-1)%2)*372,226+((i-1)/2)*87,360,77,this);
                 buttons[i].Scene=i;buttons[i].Sub=Descriptions[i];
-                buttons[i].Click+=delegate { SelectMode(n); };
+                buttons[i].Click+=delegate {
+                    bool again=rec.Mode==n;
+                    SelectMode(n);
+                    if(WindowMode && (again || (!rec.Recording && rec.WindowSource.Handle==IntPtr.Zero)))
+                        PickWindow();
+                };
             }
             UpdateVoiceLabel();
+            chooseWindow=new TileButton("Выбрать окно…",24,486,156,35,this){Active=true};
+            chooseWindow.Click+=delegate {PickWindow();};
             notice.Bounds=new Rectangle(25,486,730,38);notice.TextAlign=ContentAlignment.MiddleLeft;
-            notice.ForeColor=Theme.Gray;notice.Font=Theme.Small;notice.AutoEllipsis=true;
+            notice.ForeColor=Theme.Gray;notice.Font=Theme.Small;notice.AutoEllipsis=true;notice.UseMnemonic=false;
             Controls.Add(notice);
             buttons[0]=new TileButton("Начать запись",24,531,732,53,this);buttons[0].Scene=-1;
             buttons[0].Click+=delegate { Toggle(); };
@@ -279,6 +290,8 @@ namespace ShadowClip
                 menu.Items.Add(items[i]);if(i==0)menu.Items.Add(new ToolStripSeparator());
             }
             menu.Items.Add(new ToolStripSeparator());
+            chooseFromTray.Click+=delegate {Restore();PickWindow();};
+            menu.Items.Add(chooseFromTray);
             menu.Items.Add("Папка записей",null,delegate { OpenFolder(); });
             menu.Items.Add("Выход",null,delegate { Close(); });
             tray.Icon=normal;tray.Text="ShadowClip";tray.ContextMenuStrip=menu;
@@ -361,7 +374,7 @@ namespace ShadowClip
                     int bottom=226+(row+1)*(h-347)/3-10;
                     buttons[i].Bounds=new Rectangle(24+(i-1)%2*(column+12),y,column,bottom-y);
                 }
-                notice.Bounds=new Rectangle(25,h-122,w-50,38);
+                ArrangeSource(w,h);
                 buttons[0].Bounds=new Rectangle(24,h-77,w-48,53);
                 if(preview){
                     int width=Math.Max(1,ClientSize.Width-W-26);
@@ -370,6 +383,14 @@ namespace ShadowClip
                 }
             } finally { ResumeLayout(false); }
             Invalidate();
+        }
+        void ArrangeSource(int w,int h)
+        {
+            bool show=WindowMode;
+            chooseWindow.Visible=show;chooseFromTray.Available=show;
+            chooseWindow.Bounds=new Rectangle(24,h-122,156,35);
+            int x=show?193:25;
+            notice.Bounds=new Rectangle(x,h-122,w-x-25,35);
         }
         void SetPreview(bool on)
         {
@@ -444,6 +465,23 @@ namespace ShadowClip
                 editor.Show();RefreshInfo();
             }catch(Exception e){if(editor!=null)editor.Dispose();editor=null;MessageBox.Show(this,e.Message,"Обрезка клипа");}
         }
+        void PickWindow()
+        {
+            if(!WindowMode||rec.Stopping||editing||exitPending)return;
+            editing=true;
+            try{
+                var target=rec.ConnectedWindow??rec.WindowSource;
+                if(!target.IsCurrent())target=target.Reconnect()??target;
+                using(var dialog=new WindowPicker(target)){
+                    if(dialog.ShowDialog(this)!=DialogResult.OK || dialog.Selected==null)return;
+                    rec.WindowSource=dialog.Selected;
+                    ClearPicture();
+                    try{rec.WindowSource.Save(windowFile);saveError="";}
+                    catch{saveError="Выбор окна действует до закрытия программы. Не удалось сохранить настройки.";}
+                }
+            }catch(Exception e){MessageBox.Show(this,e.Message,"Выбор окна");}
+            finally{editing=false;RefreshInfo();Invalidate();}
+        }
         void ConfigureDevices()
         {
             if(rec.Recording||editing||exitPending)return;
@@ -457,7 +495,7 @@ namespace ShadowClip
         }
         void UpdateVoiceLabel()
         {
-            buttons[2].Sub="Звук игры и голос по "+PushToTalk.Name(rec.VoiceKey);
+            buttons[2].Sub="Звук приложения и голос по "+PushToTalk.Name(rec.VoiceKey);
             buttons[2].Invalidate();
         }
         void Configure()
@@ -492,6 +530,7 @@ namespace ShadowClip
         void SelectMode(int m)
         {
             if(rec.Mode!=m){rec.Mode=m;ClearPicture();Save();}
+            ArrangeSource(PanelWidth,Math.Max(H,ClientSize.Height));
             for(int i=1;i<=6;i++){buttons[i].Active=items[i].Checked=i==m;buttons[i].Invalidate();}
             RefreshInfo();
         }
@@ -517,6 +556,7 @@ namespace ShadowClip
         {
             bool recording=rec.Recording,stopping=rec.Stopping;
             trim.Enabled=!exitPending;
+            chooseWindow.Enabled=chooseFromTray.Enabled=!stopping&&!exitPending;
             devices.Enabled=!recording&&!exitPending;
             resolution.Enabled=!recording;
             if(editor!=null)editor.UpdateRecording(Elapsed());
@@ -539,8 +579,16 @@ namespace ShadowClip
             if(issue=="")issue=Preferences.Warning;
             string path=rec.FilePath;
             string message=!string.IsNullOrEmpty(issue)?issue:!recording&&!string.IsNullOrEmpty(path)?"Сохранено в "+path:
+                WindowMode?"":
                 recording?"Режим можно сменить во время записи. Видео сохранится в одном файле.":"Папка записей   "+Recorder.Target;
-            if(notice.Text!=message){notice.Text=message;hint.SetToolTip(notice,message.Length>90?message:"");}
+            if(WindowMode) {
+                var source=rec.ConnectedWindow??rec.WindowSource;
+                string label=source.ToString();
+                if(hint.GetToolTip(chooseWindow)!=label)hint.SetToolTip(chooseWindow,label);
+                if(label.Length>58)label=label.Substring(0,57)+"…";
+                message="Источник   ·   "+label+(String.IsNullOrEmpty(message)?"":"\n"+message);
+            }
+            if(notice.Text!=message){notice.Text=message;hint.SetToolTip(notice,message.Length>60?message:"");}
             notice.ForeColor=string.IsNullOrEmpty(issue)?Theme.Gray:Theme.Red;
             if(preview&&recording)
             {
@@ -615,7 +663,7 @@ namespace ShadowClip
                 bool voice=i==7;
                 int y=66+42*i+(voice?12:0);
                 Label label=new Label();
-                label.Text=voice?"Голос в GMod (удерживать)":MainWindow.Titles[i];
+                label.Text=voice?"Голос в «Окне игры»":MainWindow.Titles[i];
                 label.Font=Theme.Strong;label.TextAlign=ContentAlignment.MiddleLeft;
                 label.Bounds=new Rectangle(24,y,256,32);Controls.Add(label);
                 TextBox t=fields[i]=new TextBox();

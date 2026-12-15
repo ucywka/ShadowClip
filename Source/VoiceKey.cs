@@ -2,7 +2,7 @@ using System.Windows.Forms;
 
 namespace ShadowClip
 {
-    // The recorder checks one virtual key while recording GMod. No hotkey
+    // The recorder checks one virtual key in the window + audio mode. No hotkey
     // registration or input hook is needed for push-to-talk.
     internal static class PushToTalk
     {
