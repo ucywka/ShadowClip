@@ -50,6 +50,10 @@ namespace ShadowClip
         delegate int CreatePool(P p, P dev, int format, int n, Size size, out P pool);
         delegate int ResizePool(P p, P dev, int format, int n, Size size);
         delegate int CreateSession(P p,P item,out P session);
+        delegate int RequestAccess(P p,int kind,out P operation);
+        delegate int GetEnum(P p,out int value);
+        delegate int SetBoolean(P p,byte value);
+        delegate int GetBoolean(P p,out byte value);
         delegate int SetInterval(P p, long ticks);
         delegate P BlobData(P p);
         delegate int CreateTexture(P p, ref Texture desc, P data, out P tex);
@@ -102,6 +106,9 @@ namespace ShadowClip
 
         P dev,ctx,winrt,itemFactory,poolFactory;
         P item,pool,session,handle;
+        P accessOperation,accessInfo;
+        bool accessRequested,allowBorderless;
+        internal bool? BorderRequired {get; private set;}
         Size size;
         P vs,ps,sampler,canvas,staging,target,source,sourceView;
         bool initialized,disposed,started;
@@ -224,6 +231,42 @@ namespace ShadowClip
             } finally { foreach(Process p in processes)p.Dispose(); }
             return Z;
         }
+        // Request the optional Windows permission once per recording. A pending
+        // consent dialog must never block the frame loop or switching sources.
+        void ReleaseAccess() {
+            Release(ref accessInfo);
+            Release(ref accessOperation);
+        }
+        void ConfigureBorder() {
+            P options=Z,access=Z;
+            try {
+                var iid=new Guid("f2cdd966-22ae-5ea1-9596-3a289344c3be"); // IGraphicsCaptureSession3
+                if(Marshal.QueryInterface(session,ref iid,out options)<0) return;
+                if(!accessRequested) {
+                    accessRequested=true;
+                    access=Factory("GraphicsCaptureAccess","743ed370-06ec-5040-a58a-901f0f757095");
+                    const int Borderless=0;
+                    Check(Fn<RequestAccess>(access,6)(access,Borderless,out accessOperation));
+                    accessInfo=Query(accessOperation,"00000036-0000-0000-c000-000000000046"); // IAsyncInfo
+                }
+                if(accessInfo!=Z) {
+                    int state,permission;
+                    Check(Fn<GetEnum>(accessInfo,7)(accessInfo,out state));
+                    if(state==0)return; // Started
+                    const int Completed=1,Allowed=4;
+                    allowBorderless=state==Completed && Fn<GetEnum>(accessOperation,8)(accessOperation,out permission)>=0
+                        && permission==Allowed;
+                    ReleaseAccess();
+                }
+                // IsBorderRequired belongs to each session, including game restarts.
+                if(allowBorderless) Check(Fn<SetBoolean>(options,7)(options,0));
+                byte required;
+                if(Fn<GetBoolean>(options,6)(options,out required)>=0)BorderRequired=required!=0;
+            } catch(Exception) {
+                // An unsupported feature or denied permission keeps the Windows default.
+                ReleaseAccess();
+            } finally { Release(ref access); Release(ref options); }
+        }
         void Begin(P hwnd) {
             Prepare();
             var iid=new Guid("79c3f95b-31f7-4ec2-a464-632ef5d30760");
@@ -232,6 +275,7 @@ namespace ShadowClip
             ConfigureSize(sz);
             Check(Fn<CreatePool>(poolFactory,6)(poolFactory,winrt,Bgra,2,size,out pool));
             Check(Fn<CreateSession>(pool,10)(pool,item,out session));
+            ConfigureBorder();
             // Throttle WGC on supporting Windows 11 versions (avoid capture at 144 Hz).
             P timing; var id=new Guid("67c0ea62-1f85-5061-925a-239be0ac09cb");
             if(Marshal.QueryInterface(session,ref id,out timing)>=0) {
@@ -298,6 +342,7 @@ namespace ShadowClip
             return false;
         }
         bool Grab(byte[] pixels) {
+            if(accessInfo!=Z)ConfigureBorder();
             P frame=Z;
             Size current=size;
             try {
@@ -365,6 +410,7 @@ namespace ShadowClip
         }
         void End() {
             started=false; previous=null; GamePid=0; handle=Z;
+            BorderRequired=null;
             Close(ref session); Close(ref pool); Release(ref item);
             if(sourceView!=Z) {
                 P empty=Z;
@@ -382,6 +428,7 @@ namespace ShadowClip
         public void Dispose() {
             if(disposed) return;
             disposed=true;
+            ReleaseAccess();
             Reset();
             if(initialized) RoUninitialize();
         }

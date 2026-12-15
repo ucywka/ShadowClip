@@ -10,6 +10,9 @@ using System.Threading;
 using System.Text;
 using System.Windows.Forms;
 
+[assembly: System.Reflection.AssemblyProduct("ShadowClip")]
+[assembly: System.Reflection.AssemblyFileVersion("1.1.1.0")]
+
 namespace ShadowClip
 {
     internal sealed class Recorder

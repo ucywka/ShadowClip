@@ -11,6 +11,31 @@ namespace ShadowClip {
             Application.SetCompatibleTextRenderingDefault(false);
             using(var f=new TrimWindow(Path.GetFullPath(args[0])))return f.RunTest(Path.GetFullPath(args[1]));
         }
+        void CheckResize(){
+            if(!MaximizeBox||FormBorderStyle!=FormBorderStyle.Sizable)throw new Exception("maximize disabled");
+            Size original=ClientSize;
+            Rectangle video=display.Bounds, timeline=bar.Bounds;
+            double head=bar.Head;
+            WindowState=FormWindowState.Maximized;
+            if(WindowState!=FormWindowState.Maximized||display.Height<=video.Height||bar.Width<=timeline.Width||
+               bar.Head!=head||bar.LeftTime!=1.25||bar.RightTime!=3.75)
+                throw new Exception("maximizing editor failed");
+            Console.WriteLine("Maximized. Video area {0}, timeline {1}px",display.Size,bar.Width);
+            WindowState=FormWindowState.Normal;
+            foreach(Size size in new[]{new Size(1400,850),new Size(922,624),original}){
+                ClientSize=size;
+                int dx=ClientSize.Width-original.Width,dy=ClientSize.Height-original.Height;
+                if(display.Width!=video.Width+dx||display.Height!=video.Height+dy||bar.Width!=timeline.Width+dx)
+                    throw new Exception("preview or timeline did not resize");
+                if(display.Right>=tools.Left||display.Bottom>=play.Top||tools.Bottom>=watch.Top||
+                   watch.Right>=tools.Left||bar.Right!=save.Right||save.Bottom>ClientSize.Height)
+                    throw new Exception("editor layout overlap");
+                if(bar.Head!=head||bar.LeftTime!=1.25||bar.RightTime!=3.75)
+                    throw new Exception("resize changed selection");
+            }
+            if(display.Bounds!=video||bar.Bounds!=timeline)throw new Exception("restore failed");
+            Console.WriteLine("Editor resized and restored with selection intact");
+        }
         int RunTest(string target){
             int stage=0;
             Opacity=0; ShowInTaskbar=false;StartPosition=FormStartPosition.Manual;
@@ -27,6 +52,7 @@ namespace ShadowClip {
                         begin.Text="2,6";finish.Text="1";if(ApplyInputs())throw new Exception("validation");
                         begin.Text="0:01,25";finish.Text="00:00:03.750";if(!ApplyInputs())throw new Exception("parse");
                         if(length.Text!="00:00:02.500")throw new Exception("length");
+                        CheckResize();
                         Console.WriteLine("Loaded "+bar.Total+", range 1.25 .. 3.75");
                         movie.IsMuted=true;
                         Seek(bar.LeftTime); Play(true);stage=1;

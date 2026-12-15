@@ -69,7 +69,9 @@ namespace ShadowClip
         {
             recorder=active;
             Theme.Dark(this); Text="ShadowClip   ·   Обрезка клипа"; ShowIcon=false;
+            FormBorderStyle=FormBorderStyle.Sizable;MaximizeBox=true;
             StartPosition=FormStartPosition.CenterScreen;ClientSize=new Size(922,644);
+            MinimumSize=SizeFromClientSize(new Size(922,624));
             DoubleBuffered=true; KeyPreview=true; AllowDrop=true;
             LabelAt("Обрезка клипа",24,14,187,38,Theme.Logo,Theme.White);
             file=LabelAt("Перетащите видео сюда",212,17,186,32,Theme.Body,Theme.Gray);
@@ -77,6 +79,8 @@ namespace ShadowClip
             capture.Click+=delegate {if(toggle!=null)toggle();};
             latest=new TileButton("Последняя запись",570,15,160,36,this);
             choose=new TileButton("Открыть видео",740,15,158,36,this){Active=true};
+            file.Anchor=AnchorStyles.Top|AnchorStyles.Left|AnchorStyles.Right;
+            capture.Anchor=latest.Anchor=choose.Anchor=AnchorStyles.Top|AnchorStyles.Right;
             recent=lastSuccess=last;
             if(!File.Exists(recent)||CurrentFile(recent))UpdateRecent();
             latest.Enabled=File.Exists(recent);
@@ -87,6 +91,7 @@ namespace ShadowClip
             empty.TextAlign=ContentAlignment.MiddleCenter;empty.BackColor=Color.FromArgb(8,10,14);
             display.Bounds=empty.Bounds;display.BackColor=Color.Black;
             display.TabStop=false;display.Child=movie;display.AccessibleName="Видео";Controls.Add(display);display.BringToFront();display.Visible=false;
+            display.Anchor=empty.Anchor=AnchorStyles.Top|AnchorStyles.Bottom|AnchorStyles.Left|AnchorStyles.Right;
             movie.MediaOpened+=delegate{
                 if(movie.Source==null||job!=null||IsDisposed)return;
                 movie.Pause();
@@ -103,25 +108,27 @@ namespace ShadowClip
             movie.MouseLeftButtonDown+=delegate {TogglePlay();};
             tools.Bounds=new Rectangle(636,68,262,333);tools.BackColor=Theme.Tile;
             Controls.Add(tools);
-            LabelAt("Начало",652,77,215,26,Theme.Strong,Theme.Violet);
-            begin=TimeField(107,"Начало фрагмента");
-            markIn=new TileButton("Задать начало   [ I ]",652,148,230,34,this);
-            LabelAt("Конец",652,190,215,26,Theme.Strong,Theme.Violet);
-            finish=TimeField(220,"Конец фрагмента");
-            markOut=new TileButton("Задать конец   [ O ]",652,261,230,34,this);
-            LabelAt("Длительность",652,308,113,26,Theme.Body,Theme.Gray);
-            length=LabelAt("—",762,308,120,26,Theme.Strong,Theme.Mint);
+            // Keep the time fields together, vertically centred beside the preview.
+            tools.Anchor=AnchorStyles.Right;
+            LabelAt("Начало",16,9,215,26,Theme.Strong,Theme.Violet,tools);
+            begin=TimeField(39,"Начало фрагмента");
+            markIn=new TileButton("Задать начало   [ I ]",16,80,230,34,tools);
+            LabelAt("Конец",16,122,215,26,Theme.Strong,Theme.Violet,tools);
+            finish=TimeField(152,"Конец фрагмента");
+            markOut=new TileButton("Задать конец   [ O ]",16,193,230,34,tools);
+            LabelAt("Длительность",16,240,110,26,Theme.Body,Theme.Gray,tools);
+            length=LabelAt("—",126,240,120,26,Theme.Strong,Theme.Mint,tools);
             length.TextAlign=ContentAlignment.MiddleRight;
-            reset=new TileButton("Весь ролик",652,350,230,33,this);
-            tools.SendToBack();
+            reset=new TileButton("Весь ролик",16,282,230,33,tools);
             markIn.Click+=delegate{Mark(1);};markOut.Click+=delegate{Mark(2);};
             reset.Click+=delegate{Pause();bar.LeftTime=0;bar.RightTime=bar.Total;ShowRange();Seek(0);Hint();};
             play=new TileButton("▶   Пуск",24,417,111,37,this);
             play.Click+=delegate{TogglePlay();};
             clock=LabelAt("00:00:00.000  /  00:00:00.000",148,416,288,39,Theme.Strong,Theme.White);
+            clock.TextAlign=ContentAlignment.MiddleCenter;
             watch=new TileButton("Смотреть отрезок",445,417,171,37,this){Active=true};
             watch.Click+=delegate {if(playing&&selection)Pause();else if(ApplyInputs()){Seek(bar.LeftTime);Play(true);}};
-            LabelAt("←  →   Шаг 0,1 с    ·    Пробел  Пауза",638,417,260,37,Theme.Small,Theme.Gray);
+            var shortcuts=LabelAt("←  →   Шаг 0,1 с    ·    Пробел  Пауза",638,417,260,37,Theme.Small,Theme.Gray);
             bar.Bounds=new Rectangle(24,465,874,83);Controls.Add(bar);
             bar.MoveTo=delegate(int action,double value){
                 if(!ready||job!=null)return;
@@ -132,6 +139,9 @@ namespace ShadowClip
             };
             status=LabelAt("Оригинал останется без изменений.",24,561,590,60,Theme.Body,Theme.Gray);
             save=new TileButton("Сохранить отрезок",636,566,262,50,this){Scene=-2};
+            play.Anchor=AnchorStyles.Bottom|AnchorStyles.Left;
+            watch.Anchor=shortcuts.Anchor=save.Anchor=AnchorStyles.Bottom|AnchorStyles.Right;
+            clock.Anchor=bar.Anchor=status.Anchor=AnchorStyles.Bottom|AnchorStyles.Left|AnchorStyles.Right;
             save.Click+=delegate {if(job!=null)CancelJob();else SaveClip();};
             tick.Tick+=delegate{
                 if(job!=null){if(!closeAfter)Note("Сохранение видео   "+progress+" %",Theme.Mint);return;}
@@ -153,16 +163,16 @@ namespace ShadowClip
             };
             EnableTools();
         }
-        Label LabelAt(string text,int x,int y,int w,int h,Font font,Color color)
+        Label LabelAt(string text,int x,int y,int w,int h,Font font,Color color,Control parent=null)
         {
+            parent=parent??this;
             var l=new Label{Text=text,Bounds=new Rectangle(x,y,w,h),AutoEllipsis=true,
-                ForeColor=color,Font=font,TextAlign=ContentAlignment.MiddleLeft,
-                BackColor=x>=650&&y>=68&&y<401?Theme.Tile:Theme.Bg};
-            Controls.Add(l);return l;
+                ForeColor=color,Font=font,TextAlign=ContentAlignment.MiddleLeft,BackColor=parent.BackColor};
+            parent.Controls.Add(l);return l;
         }
         TextBox TimeField(int y,string name)
         {
-            var field=new TextBox{AccessibleName=name,Bounds=new Rectangle(652,y,230,34),Font=Theme.Logo,
+            var field=new TextBox{AccessibleName=name,Bounds=new Rectangle(16,y,230,34),Font=Theme.Logo,
                 TextAlign=HorizontalAlignment.Center,BorderStyle=BorderStyle.FixedSingle,
                 ForeColor=Theme.White,BackColor=Theme.Bg,MaxLength=16};
             field.Enter+=delegate {Pause();field.SelectAll();};
@@ -174,7 +184,7 @@ namespace ShadowClip
                 }
                 if(e.KeyCode==Keys.Escape){e.SuppressKeyPress=true;ShowRange();Hint();play.Focus();}
             };
-            Controls.Add(field);return field;
+            tools.Controls.Add(field);return field;
         }
         void Note(string text,Color color){status.Text=text;status.ForeColor=color;}
         void Hint(){Note("Перетащите фиолетовые границы или введите время начала и конца.\nВыбранный отрезок сохранится в новый MP4.",Theme.Gray);}

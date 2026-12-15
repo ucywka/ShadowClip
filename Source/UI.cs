@@ -140,13 +140,14 @@ namespace ShadowClip
             {
                 Color accent=Active?Theme.Violet:Theme.Gray;
                 Theme.DrawIcon(g,Scene,20,Height/2-13,accent);
-                Theme.Text(g,Text,Theme.Title,Theme.White,63,14,Width-168,25);
-                Theme.Text(g,Sub,Theme.Small,Active?Theme.White:Theme.Gray,63,41,Width-72,22);
+                int y=(Height-77)/2;
+                Theme.Text(g,Text,Theme.Title,Theme.White,63,y+14,Width-168,25);
+                Theme.Text(g,Sub,Theme.Small,Active?Theme.White:Theme.Gray,63,y+41,Width-72,22);
                 if(Key.Length>0)
                 {
                     int w=Math.Min(102,TextRenderer.MeasureText(Key,Theme.Small).Width+10);
-                    Theme.Round(g,new Rectangle(Width-w-13,14,w,24),6,Theme.Bg,Theme.Border);
-                    Theme.Text(g,Key,Theme.Small,accent,Width-w-13,14,w,24,true);
+                    Theme.Round(g,new Rectangle(Width-w-13,y+14,w,24),6,Theme.Bg,Theme.Border);
+                    Theme.Text(g,Key,Theme.Small,accent,Width-w-13,y+14,w,24,true);
                 }
             }
             else if(Scene==-1)
@@ -176,7 +177,8 @@ namespace ShadowClip
         readonly TileButton[] buttons=new TileButton[7];
         readonly bool[] bound=new bool[7];
         readonly ToolStripMenuItem[] items=new ToolStripMenuItem[7];
-        readonly TileButton previewToggle,trim,devices;
+        readonly TileButton previewToggle,trim,devices,openFolder,hotkeys;
+        int PanelWidth {get{return preview?W:Math.Max(W,ClientSize.Width);}}
         TrimWindow editor;
         string codec="";
         readonly TileButton resolution;
@@ -213,7 +215,9 @@ namespace ShadowClip
         public MainWindow(Recorder recorder)
         {
             rec=recorder;Theme.Dark(this);DoubleBuffered=true;StartPosition=FormStartPosition.CenterScreen;
+            FormBorderStyle=FormBorderStyle.Sizable;MaximizeBox=true;ResizeRedraw=true;
             Text="ShadowClip";Icon=normal;ClientSize=new Size(W,H);
+            MinimumSize=SizeFromClientSize(ClientSize);
             LoadOptions();
             int height;
             try {if(File.Exists(SizeFile)&&int.TryParse(File.ReadAllText(SizeFile),out height))rec.OutputHeight=height;}
@@ -228,8 +232,10 @@ namespace ShadowClip
             }
             ChangeResolution(rec.OutputHeight,false);
             resolution.Click+=delegate {if(!rec.Recording)sizes.Show(resolution,new Point(0,resolution.Height+3));};
-            new TileButton("Открыть папку",446,20,136,36,this).Click+=delegate { OpenFolder(); };
-            new TileButton("Горячие клавиши",592,20,164,36,this).Click+=delegate { Configure(); };
+            openFolder=new TileButton("Открыть папку",446,20,136,36,this);
+            openFolder.Click+=delegate { OpenFolder(); };
+            hotkeys=new TileButton("Горячие клавиши",592,20,164,36,this);
+            hotkeys.Click+=delegate { Configure(); };
             devices=new TileButton("Папка и микрофон",257,179,176,34,this);
             devices.Click+=delegate {ConfigureDevices();};
             trim=new TileButton("Обрезать клип",443,179,152,34,this){Active=true};
@@ -274,7 +280,7 @@ namespace ShadowClip
                 bool minimized=WindowState==FormWindowState.Minimized;
                 rec.PreviewEnabled=preview&&!minimized;
                 if(minimized)ClearPicture();
-                else RefreshInfo();
+                else {ArrangeRecording();RefreshInfo();}
             };
             FormClosing+=delegate(object sender,FormClosingEventArgs e){
                 if(rec.Recording || (editor!=null && editor.IsExporting))
@@ -323,13 +329,44 @@ namespace ShadowClip
         {
             Image old=picture.Image;picture.Image=null;if(old!=null)old.Dispose();
         }
+        void ArrangeRecording()
+        {
+            if(WindowState==FormWindowState.Minimized)return;
+            int w=PanelWidth,h=Math.Max(H,ClientSize.Height),extra=w-W;
+            SuspendLayout();
+            try {
+                openFolder.Left=446+extra;hotkeys.Left=592+extra;
+                devices.Left=257+extra;trim.Left=443+extra;previewToggle.Left=605+extra;
+                int column=(w-60)/2;
+                for(int i=1;i<=6;i++){
+                    int row=(i-1)/2,y=226+row*(h-347)/3;
+                    int bottom=226+(row+1)*(h-347)/3-10;
+                    buttons[i].Bounds=new Rectangle(24+(i-1)%2*(column+12),y,column,bottom-y);
+                }
+                notice.Bounds=new Rectangle(25,h-122,w-50,38);
+                buttons[0].Bounds=new Rectangle(24,h-77,w-48,53);
+                if(preview){
+                    int width=Math.Max(1,ClientSize.Width-W-26);
+                    int height=Math.Min(h-188,Math.Max(1,width*9/16));
+                    picture.Bounds=new Rectangle(W+2,(h-height)/2-25,width,height);
+                }
+            } finally { ResumeLayout(false); }
+            Invalidate();
+        }
         void SetPreview(bool on)
         {
             preview=on;previewToggle.Active=on;previewToggle.Text=on?"Скрыть просмотр":"Предпросмотр";
             rec.PreviewEnabled=on&&Visible&&WindowState!=FormWindowState.Minimized;picture.Visible=on;
-            ClientSize=new Size(on?1190:W,H);
             Rectangle work=Screen.FromControl(this).WorkingArea;
-            if(Right>work.Right)Left=Math.Max(work.Left,work.Right-Width);
+            int maxWidth=Math.Max(W,work.Width-24);
+            int oldWidth=ClientSize.Width;
+            MinimumSize=SizeFromClientSize(new Size(on?Math.Min(1060,maxWidth):W,H));
+            if(WindowState==FormWindowState.Normal) {
+                if(on&&oldWidth<1190)ClientSize=new Size(Math.Min(1190,maxWidth),ClientSize.Height);
+                if(!on&&oldWidth==Math.Min(1190,maxWidth))ClientSize=new Size(W,ClientSize.Height);
+                if(Right>work.Right)Left=Math.Max(work.Left,work.Right-Width);
+            }
+            ArrangeRecording();
             if(!on)ClearPicture();Invalidate();
         }
         void LoadOptions()
@@ -483,20 +520,22 @@ namespace ShadowClip
                 if(pic!=null){ClearPicture();picture.Image=pic;}
             }
             else if(picture.Image!=null)ClearPicture();
-            Invalidate(new Rectangle(20,72,740,106));if(preview)Invalidate(new Rectangle(772,385,410,170));
+            Invalidate(new Rectangle(20,72,PanelWidth-40,106));
+            if(preview)Invalidate(new Rectangle(picture.Left,picture.Bottom,picture.Width,91));
         }
         protected override void OnPaint(PaintEventArgs e)
         {
             Graphics g=e.Graphics;
+            int w=PanelWidth;
             if(e.ClipRectangle.Top<72)
             {
                 Theme.DrawIcon(g,0,24,26,Theme.Violet);
                 Theme.Text(g,"ShadowClip",Theme.Logo,Theme.White,60,17,145,40);
                 Theme.Text(g,"30 FPS  /  "+rec.EncoderLabel,Theme.Small,Theme.Gray,305,18,139,40);
             }
-            if(e.ClipRectangle.IntersectsWith(new Rectangle(20,72,740,96)))
+            if(e.ClipRectangle.IntersectsWith(new Rectangle(20,72,w-40,96)))
             {
-                Theme.Round(g,new Rectangle(24,73,732,94),14,Theme.Tile,Theme.Border);
+                Theme.Round(g,new Rectangle(24,73,w-48,94),14,Theme.Tile,Theme.Border);
                 bool active=rec.Recording;Color state=active?Theme.Red:Theme.Mint;
                 using(Brush b=new SolidBrush(state))g.FillEllipse(b,45,95,9,9);
                 Theme.Text(g,active?(rec.Stopping?"Сохранение":"Идёт запись"):"Готово",Theme.Body,state,62,86,142,24);
@@ -505,21 +544,24 @@ namespace ShadowClip
                 string[] captions={"Размер","Свободно","Пропуски"};
                 for(int i=0;i<3;i++)
                 {
-                    Theme.Text(g,captions[i],Theme.Small,Theme.Gray,214+i*110,87,107,24);
-                    Theme.Text(g,values[i],Theme.Title,i==2&&rec.Dropped>0?Theme.Red:Theme.White,214+i*110,112,107,36);
+                    int pos=214+i*110+(w-W)*(i+1)/5;
+                    Theme.Text(g,captions[i],Theme.Small,Theme.Gray,pos,87,107,24);
+                    Theme.Text(g,values[i],Theme.Title,i==2&&rec.Dropped>0?Theme.Red:Theme.White,pos,112,107,36);
                 }
                 Color mic=active&&rec.MicActive?Theme.Mint:Theme.Gray;
-                Theme.Text(g,Preferences.Microphone==""?"Микрофон Windows":Preferences.Microphone,Theme.Small,Theme.Gray,554,87,180,24);
-                using(Brush b=new SolidBrush(mic))g.FillEllipse(b,554,126,8,8);
-                Theme.Text(g,Mic(),Theme.Body,mic,570,112,180,36);
+                int micX=554+(w-W)*4/5;
+                Theme.Text(g,Preferences.Microphone==""?"Микрофон Windows":Preferences.Microphone,Theme.Small,Theme.Gray,micX,87,w-micX-36,24);
+                using(Brush b=new SolidBrush(mic))g.FillEllipse(b,micX,126,8,8);
+                Theme.Text(g,Mic(),Theme.Body,mic,micX+16,112,w-micX-36,36);
             }
             if(e.ClipRectangle.Bottom>178)
                 Theme.Text(g,"Режим записи",Theme.Title,Theme.White,24,179,300,35);
             if(preview)
             {
-                Theme.Text(g,"Предпросмотр",Theme.Title,Theme.White,782,98,380,42,true);
-                Theme.Text(g,rec.Recording?Titles[rec.Mode]:"Появится во время записи",Theme.Strong,Theme.Gray,782,390,384,44,true);
-                Theme.Text(g,rec.OutputWidth+" × "+rec.OutputHeight+"    ·    30 FPS    ·    H.264",Theme.Body,Theme.Gray,782,438,384,29,true);
+                Rectangle p=picture.Bounds;
+                Theme.Text(g,"Предпросмотр",Theme.Title,Theme.White,p.Left,p.Top-59,p.Width,42,true);
+                Theme.Text(g,rec.Recording?Titles[rec.Mode]:"Появится во время записи",Theme.Strong,Theme.Gray,p.Left,p.Bottom+9,p.Width,44,true);
+                Theme.Text(g,rec.OutputWidth+" × "+rec.OutputHeight+"    ·    30 FPS    ·    H.264",Theme.Body,Theme.Gray,p.Left,p.Bottom+57,p.Width,29,true);
             }
         }
     }

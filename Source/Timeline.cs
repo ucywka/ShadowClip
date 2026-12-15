@@ -36,7 +36,7 @@ namespace ShadowClip
         int grab;
         public ClipBar()
         {
-            DoubleBuffered=true;BackColor=Theme.Bg;Cursor=Cursors.Hand;
+            DoubleBuffered=true;ResizeRedraw=true;BackColor=Theme.Bg;Cursor=Cursors.Hand;
             AccessibleName="Шкала видео";TabStop=false;
         }
         int Pixel(double t){return 12+(int)Math.Round((Width-24)*Math.Min(1,Math.Max(0,t/Total)));}
