@@ -11,6 +11,8 @@ New-Item -ItemType Directory -Force bin | Out-Null
 & $compiler @flags /target:winexe /win32icon:clip.ico /out:bin/ShadowClip.exe $source
 if ($LASTEXITCODE) {throw 'Compilation failed'}
 if ($Tests) {
+    & $compiler @flags /main:ShadowClip.SpeedTest /out:bin/SpeedTest.exe (Resolve-Path tests/SpeedTest.cs).Path $source
+    if ($LASTEXITCODE) {throw 'Speed test compilation failed'}
     & $compiler @flags /define:TEST_PORTABLE /main:ShadowClip.TrimWindow /out:bin/ParallelTest.exe (Resolve-Path tests/ParallelTest.cs).Path $source
     if ($LASTEXITCODE) {throw 'Parallel test compilation failed'}
     & $compiler @flags /main:ShadowClip.TrimWindow /out:bin/TrimTest.exe (Resolve-Path tests/TrimTest.cs).Path $source

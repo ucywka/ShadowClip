@@ -58,9 +58,9 @@ namespace ShadowClip
             return " -vf setparams=range=limited:color_primaries=bt709:color_trc=bt709:colorspace=bt709" +
                 (id=="h264_nvenc" ? ",hwupload" : "") + EncodeArgs(id,false) + "-g 60 ";
         }
-        internal static string ExportArgs(string id)
+        internal static string ExportArgs(string id, string timing="setpts=PTS-STARTPTS")
         {
-            return " -vf setpts=PTS-STARTPTS,pad=ceil(iw/2)*2:ceil(ih/2)*2" + EncodeArgs(id,true);
+            return " -vf "+timing+",pad=ceil(iw/2)*2:ceil(ih/2)*2" + EncodeArgs(id,true);
         }
         internal static string Select(bool export) { return Select(export,1280,720); }
         internal static string Select(bool export,int width,int height)

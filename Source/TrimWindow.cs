@@ -21,6 +21,8 @@ namespace ShadowClip
         readonly TextBox begin,finish;
         readonly TileButton choose,latest,play,watch,save,markIn,markOut,reset;
         readonly Label file,clock,length,status;
+        readonly ComboBox speed=new ComboBox();
+        double rate=1;
         readonly Panel tools=new Panel();
         string source="",recent="";
         bool ready,playing,selection,closeAfter;
@@ -116,7 +118,7 @@ namespace ShadowClip
             LabelAt("Конец",16,122,215,26,Theme.Strong,Theme.Violet,tools);
             finish=TimeField(152,"Конец фрагмента");
             markOut=new TileButton("Задать конец   [ O ]",16,193,230,34,tools);
-            LabelAt("Длительность",16,240,110,26,Theme.Body,Theme.Gray,tools);
+            LabelAt("Итог",16,240,110,26,Theme.Body,Theme.Gray,tools);
             length=LabelAt("—",126,240,120,26,Theme.Strong,Theme.Mint,tools);
             length.TextAlign=ContentAlignment.MiddleRight;
             reset=new TileButton("Весь ролик",16,282,230,33,tools);
@@ -128,7 +130,21 @@ namespace ShadowClip
             clock.TextAlign=ContentAlignment.MiddleCenter;
             watch=new TileButton("Смотреть отрезок",445,417,171,37,this){Active=true};
             watch.Click+=delegate {if(playing&&selection)Pause();else if(ApplyInputs()){Seek(bar.LeftTime);Play(true);}};
-            var shortcuts=LabelAt("←  →   Шаг 0,1 с    ·    Пробел  Пауза",638,417,260,37,Theme.Small,Theme.Gray);
+            var speedLabel=LabelAt("Скорость ×",636,417,108,37,Theme.Strong,Theme.White);
+            speed.Bounds=new Rectangle(746,422,152,32);
+            speed.Font=Theme.Title;speed.BackColor=Theme.Tile;speed.ForeColor=Theme.White;
+            speed.FlatStyle=FlatStyle.Flat;speed.DropDownStyle=ComboBoxStyle.DropDown;
+            speed.MaxDropDownItems=10;speed.MaxLength=12;speed.AccessibleName="Скорость от 0,25 до 8";
+            speed.Items.AddRange(new object[]{"0,25","0,5","0,75","1","1,5","2","3","4","8"});
+            speed.Text="1";Controls.Add(speed);
+            speed.TextChanged+=delegate{if(ready && job==null){Pause();UpdateSpeed();Hint();}};
+            speed.KeyDown+=delegate(object sender,KeyEventArgs e){
+                if(e.KeyCode==Keys.Enter || (e.KeyCode==Keys.Escape && !speed.DroppedDown)){
+                    e.SuppressKeyPress=true;
+                    if(e.KeyCode==Keys.Escape)speed.Text="1";
+                    if(UpdateSpeed())play.Focus();
+                }
+            };
             bar.Bounds=new Rectangle(24,465,874,83);Controls.Add(bar);
             bar.MoveTo=delegate(int action,double value){
                 if(!ready||job!=null)return;
@@ -140,7 +156,7 @@ namespace ShadowClip
             status=LabelAt("Оригинал останется без изменений.",24,561,590,60,Theme.Body,Theme.Gray);
             save=new TileButton("Сохранить отрезок",636,566,262,50,this){Scene=-2};
             play.Anchor=AnchorStyles.Bottom|AnchorStyles.Left;
-            watch.Anchor=shortcuts.Anchor=save.Anchor=AnchorStyles.Bottom|AnchorStyles.Right;
+            watch.Anchor=speed.Anchor=speedLabel.Anchor=save.Anchor=AnchorStyles.Bottom|AnchorStyles.Right;
             clock.Anchor=bar.Anchor=status.Anchor=AnchorStyles.Bottom|AnchorStyles.Left|AnchorStyles.Right;
             save.Click+=delegate {if(job!=null)CancelJob();else SaveClip();};
             tick.Tick+=delegate{
@@ -187,11 +203,13 @@ namespace ShadowClip
             tools.Controls.Add(field);return field;
         }
         void Note(string text,Color color){status.Text=text;status.ForeColor=color;}
-        void Hint(){Note("Перетащите фиолетовые границы или введите время начала и конца.\nВыбранный отрезок сохранится в новый MP4.",Theme.Gray);}
+        void Hint(){
+            if(rate==0){Note("Введите скорость от 0,25 до 8, до трёх знаков после запятой.",Theme.Red);return;}
+            Note("Выберите скорость или введите свою от 0,25 до 8×.\n← →   Шаг 0,1 с     ·     Пробел   Пауза     ·     I / O   Границы",Theme.Gray);}
         void EnableTools()
         {
             bool busy=job!=null;
-            foreach(Control c in new Control[]{begin,finish,watch,play,bar,markIn,markOut,reset})c.Enabled=ready&&!busy;
+            foreach(Control c in new Control[]{begin,finish,watch,play,bar,markIn,markOut,reset,speed})c.Enabled=ready&&!busy;
             save.Enabled=ready||busy;choose.Enabled=!busy;latest.Enabled=!busy&&File.Exists(recent);
             save.Text=save.AccessibleName=busy?"Отменить сохранение":"Сохранить отрезок";
         }
@@ -218,6 +236,7 @@ namespace ShadowClip
                     Note("Выберите видео на локальном диске.",Theme.Red);return;
                 }
                 Pause();ready=false;movie.Close();movie.Source=null;
+                speed.Text="1";rate=movie.SpeedRatio=1;
                 source=Path.GetFullPath(path);file.Text=Path.GetFileName(source);
                 bar.Total=bar.LeftTime=bar.Head=bar.RightTime=0;
                 ShowRange();Head(0);EnableTools();
@@ -228,7 +247,19 @@ namespace ShadowClip
         void ShowRange()
         {
             begin.Text=ClipTime.Print(bar.LeftTime);finish.Text=ClipTime.Print(bar.RightTime);
-            length.Text=ClipTime.Print(bar.RightTime-bar.LeftTime);bar.Invalidate();
+            UpdateSpeed();bar.Invalidate();
+        }
+        bool UpdateSpeed()
+        {
+            string value=speed.Text.Trim().Replace(',','.');
+            bool valid=double.TryParse(value,System.Globalization.NumberStyles.AllowDecimalPoint,
+                System.Globalization.CultureInfo.InvariantCulture,out rate) && rate>=.25 && rate<=8 &&
+                (value.IndexOf('.')<0 || value.Length-value.IndexOf('.')<=4);
+            speed.ForeColor=valid?Theme.White:Theme.Red;
+            double span=bar.RightTime-bar.LeftTime;
+            length.Text=valid?ClipTime.Print(span>0?Math.Max(1.0/30,span/rate):0):"—";
+            if(!valid){rate=0;Hint();}
+            return valid;
         }
         bool ApplyInputs()
         {
@@ -267,7 +298,8 @@ namespace ShadowClip
         void Play(bool part)
         {
             if(!ready||job!=null)return;
-            selection=part;playing=true;movie.Play();
+            if(!UpdateSpeed())return;
+            selection=part;playing=true;movie.Play();movie.SpeedRatio=rate;
             movie.Position=TimeSpan.FromSeconds(bar.Head);
             tick.Interval=33;tick.Start();
             play.Text=play.AccessibleName="Ⅱ   Пауза";
@@ -282,7 +314,7 @@ namespace ShadowClip
         }
         protected override bool ProcessCmdKey(ref Message msg, Keys key)
         {
-            if(job==null && ready && !begin.Focused && !finish.Focused) {
+            if(job==null && ready && !speed.ContainsFocus && !begin.Focused && !finish.Focused) {
                 if(key==Keys.Space){TogglePlay();return true;}
                 if(key==Keys.I || key==Keys.O){Mark(key==Keys.I?1:2);return true;}
                 if(key==Keys.Left || key==Keys.Right){Seek(bar.Head+(key==Keys.Left?-.1:.1));return true;}
@@ -297,7 +329,7 @@ namespace ShadowClip
         void SaveClip()
         {
             Pause();
-            if(!ApplyInputs())return;
+            if(!ApplyInputs()||!UpdateSpeed())return;
             string dest;
             using(var sd=new SaveFileDialog { Filter="Видео MP4|*.mp4",AddExtension=true,DefaultExt="mp4",RestoreDirectory=true,
                 Title="Сохранить отрезок в новый файл",InitialDirectory=Path.GetDirectoryName(source),OverwritePrompt=false,
@@ -311,12 +343,12 @@ namespace ShadowClip
         {
             if(File.Exists(dest)||Path.GetExtension(dest).ToLowerInvariant()!=".mp4"||dest.StartsWith(@"\\"))
                 {Note("Укажите новое имя с расширением .mp4 на локальном диске. Существующие файлы защищены.",Theme.Red);return;}
-            string src=source;double start=bar.LeftTime,end=bar.RightTime;
+            string src=source;double start=bar.LeftTime,end=bar.RightTime,exportRate=rate;
             var worker=new ClipExport();job=worker;progress=0;
             EnableTools();tick.Interval=150;tick.Start();
             new Thread(delegate(){
                 string error=null;bool cancelled=false;
-                try {worker.Run(src,dest,start,end,delegate(int p){Interlocked.Exchange(ref progress,p);});}
+                try {worker.Run(src,dest,start,end,delegate(int p){Interlocked.Exchange(ref progress,p);},exportRate);}
                 catch(OperationCanceledException){cancelled=true;}
                 catch(Exception ex){error=ex.Message;}
                 BeginInvoke((Action)delegate{

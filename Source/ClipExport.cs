@@ -66,8 +66,17 @@ namespace ShadowClip
             return value.ToString("0.######", Inv);
         }
 
+        // Keep each atempo stage in [0.5, 2] so fast playback avoids sample skipping.
+        private static string Tempo(double speed)
+        {
+            string filters = "";
+            while (speed > 2) { filters += ",atempo=2"; speed /= 2; }
+            while (speed < .5) { filters += ",atempo=0.5"; speed *= 2; }
+            return filters + ",atempo=" + Seconds(speed);
+        }
+
         public void Run(string source, string destination, double startSeconds, double endSeconds,
-                        Action<int> progress)
+                        Action<int> progress, double speed = 1)
         {
             string temp = null;
             EncoderChoice.BeginExport();
@@ -90,7 +99,10 @@ namespace ShadowClip
                 string unique = Path.Combine(folder, ".sc-" + Guid.NewGuid().ToString("N") + ".mp4");
                 if (File.Exists(unique)) throw new IOException();
                 temp = unique;
-                double length = endSeconds - startSeconds;
+                if (!(speed >= .25 && speed <= 8))
+                    throw new InvalidDataException("Скорость должна быть от 0,25 до 8.");
+                double inputLength = endSeconds - startSeconds;
+                double length = speed == 1 ? inputLength : Math.Max(1.0/30, inputLength/speed);
 
                 // Input seeking decodes from the previous sync point and discards
                 // frames before the requested timestamp. The output duration is relative.
@@ -100,16 +112,26 @@ namespace ShadowClip
                     " -map 0:V:0 -map 0:a:0? -map_metadata -1 -map_chapters -1";
                 string suffix = " -fps_mode passthrough -c:a aac -b:a 192k -ar 48000 -ac 2" +
                     " -movflags +faststart -f mp4 \"" + temp + "\"";
+                string timing = "setpts=PTS-STARTPTS";
+                if (speed != 1)
+                {
+                    // Cut on the source timeline before retiming. Pad only inside the output limit.
+                    timing = "trim=end=" + Seconds(inputLength) + ",settb=AVTB,setpts=(PTS-STARTPTS)/" +
+                        Seconds(speed) + ",tpad=stop_mode=clone:stop_duration=0.25,fps=30";
+                    suffix = " -af atrim=end=" + Seconds(inputLength) +
+                        ",aresample=async=1:first_pts=0,apad=pad_dur=0.1" + Tempo(speed) +
+                        ",apad=whole_dur=" + Seconds(length) + ",atrim=end=" + Seconds(length) + suffix;
+                }
                 string id = EncoderChoice.Select(true);
                 CheckCancelled();
-                if (!TryExport(exe, prefix+EncoderChoice.ExportArgs(id)+suffix, temp, length, progress))
+                if (!TryExport(exe, prefix+EncoderChoice.ExportArgs(id,timing)+suffix, temp, length, progress))
                 {
                     // Hardware may be busy since the probe, or reject a particular resolution.
                     CheckCancelled();
                     File.Delete(temp);
                     EncoderChoice.Invalidate();
                     id=EncoderChoice.SoftwareExport(id);
-                    if (!TryExport(exe,prefix+EncoderChoice.ExportArgs(id)+suffix,temp,length,progress))
+                    if (!TryExport(exe,prefix+EncoderChoice.ExportArgs(id,timing)+suffix,temp,length,progress))
                         throw new InvalidDataException("Не удалось создать клип. Проверьте видеокодек и доступ к файлу.");
                 }
                 lock (gate)

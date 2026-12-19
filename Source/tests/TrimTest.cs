@@ -53,10 +53,22 @@ namespace ShadowClip {
                         begin.Text="0:01,25";finish.Text="00:00:03.750";if(!ApplyInputs())throw new Exception("parse");
                         if(length.Text!="00:00:02.500")throw new Exception("length");
                         CheckResize();
+                        foreach(string invalid in new[]{"","0.24","8.01","1e0","1,2.3"})
+                        {
+                            speed.Text=invalid;
+                            if(UpdateSpeed())throw new Exception("Accepted "+invalid);
+                        }
+                        speed.Text="0.5";
+                        if(length.Text!="00:00:05.000")throw new Exception("Slow duration");
+                        speed.Text="2,0";
+                        if(length.Text!="00:00:01.250")throw new Exception("Fast duration");
                         Console.WriteLine("Loaded "+bar.Total+", range 1.25 .. 3.75");
                         movie.IsMuted=true;
-                        Seek(bar.LeftTime); Play(true);stage=1;
+                        Seek(bar.LeftTime); Play(true);sw.Restart();stage=1;
                     }else if(stage==1&&!playing) {
+                        Console.WriteLine("2x preview elapsed "+sw.Elapsed.TotalSeconds);
+                        if(movie.SpeedRatio!=2 || sw.Elapsed.TotalSeconds>2.2 || sw.Elapsed.TotalSeconds<.9)
+                            throw new Exception("Preview speed");
                         if(Math.Abs(bar.Head-3.75)>.04)throw new Exception("play ended outside trim");
                         Console.WriteLine("Selection preview stopped at "+bar.Head);
                         ExportTo(target);stage=2;
